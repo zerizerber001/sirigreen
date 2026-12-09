@@ -1,0 +1,15 @@
+<script>
+  const token = sessionStorage.getItem("auth_token");
+  const userInfo = JSON.parse(sessionStorage.getItem("user_info") || "null");
+
+  // ถ้าไม่มี Token ให้เด้งกลับไปหน้า Login ทันที
+  if (!token || !userInfo) {
+    window.location.href = "login.html";
+  }
+
+  // ฟังก์ชันออกจากระบบ (นำไปผูกกับปุ่ม Logout)
+  function logout() {
+    sessionStorage.clear();
+    window.location.href = "login.html";
+  }
+</script>
