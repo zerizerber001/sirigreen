@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>เข้าสู่ระบบ - stock_bts</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+      background-color: #f4f6f8;
+    }
+    .card {
+      background: #ffffff;
+      padding: 2rem;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+      width: 100%;
+      max-width: 340px;
+      margin: 0 16px;
+    }
+    h2 {
+      margin-top: 0;
+      margin-bottom: 1.5rem;
+      text-align: center;
+      color: #1f2937;
+    }
+    label {
+      display: block;
+      font-size: 14px;
+      font-weight: 500;
+      color: #374151;
+      margin-bottom: 6px;
+    }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      margin-bottom: 16px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      box-sizing: border-box;
+      font-size: 16px;
+    }
+    input:focus {
+      outline: none;
+      border-color: #2563eb;
+    }
+    button {
+      width: 100%;
+      padding: 12px;
+      background-color: #2563eb;
+      color: white;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    button:hover {
+      background-color: #1d4ed8;
+    }
+    button:disabled {
+      background-color: #93c5fd;
+      cursor: not-allowed;
+    }
+    .error {
+      color: #dc2626;
+      font-size: 14px;
+      margin-bottom: 12px;
+      text-align: center;
+      min-height: 20px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <h2>เข้าสู่ระบบร้านค้า</h2>
+    <div id="errorMsg" class="error"></div>
+    
+    <form id="loginForm">
+      <label for="username">ชื่อผู้ใช้ (Username)</label>
+      <input type="text" id="username" required autocomplete="username" placeholder="กรอกชื่อผู้ใช้">
+      
+      <label for="password">รหัสผ่าน (Password)</label>
+      <input type="password" id="password" required autocomplete="current-password" placeholder="กรอกรหัสผ่าน">
+      
+      <button type="submit" id="submitBtn">เข้าสู่ระบบ</button>
+    </form>
+  </div>
+
+  <script>
+    // 🔴 จุดสำคัญ: นำลิงก์ Web App URL จาก Google Apps Script มาวางแทนที่ข้อความในเครื่องหมายคำพูดด้านล่างนี้
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyERY6z4f_w2p11djfA6NshyH-X3YTPcwU0MrbDAAhr3iUWNmMtHX1Yp0m5luEyQtBR_Q/exec";
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      
+      const btn = document.getElementById("submitBtn");
+      const errorMsg = document.getElementById("errorMsg");
+      const username = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
+
+      btn.disabled = true;
+      btn.textContent = "กำลังตรวจสอบ...";
+      errorMsg.textContent = "";
+
+      try {
+        const res = await fetch(APPS_SCRIPT_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "login",
+            username: username,
+            password: password
+          })
+        });
+
+        const result = await res.json();
+
+        if (result.success) {
+          // เก็บ Token และข้อมูลผู้ใช้ไว้ในเบราว์เซอร์ชั่วคราว
+          sessionStorage.setItem("auth_token", result.token);
+          sessionStorage.setItem("user_info", JSON.stringify(result.user));
+          
+          // พาไปยังหน้าขายสินค้า (pos.html)
+          window.location.href = "pos.html";
+        } else {
+          errorMsg.textContent = result.message;
+        }
+      } catch (err) {
+        errorMsg.textContent = "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบ URL";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "เข้าสู่ระบบ";
+      }
+    });
+  </script>
+
+</body>
+</html>
