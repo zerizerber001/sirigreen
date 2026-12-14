@@ -12,6 +12,7 @@ import TopHeader from './components/TopHeader';
 import DashboardPage from './pages/DashboardPage';
 import ProductsPage from './pages/ProductsPage';
 import StockInPage from './pages/StockInPage';
+import VerifyStockPage from './pages/VerifyStockPage';
 import PosPage from './pages/PosPage';
 import StockBalancePage from './pages/StockBalancePage';
 import SalesReportPage from './pages/SalesReportPage';
@@ -24,6 +25,7 @@ export default function App() {
 
   // ข้อมูลหลักจาก Google Sheets
   const [products, setProducts] = useState([]);
+  const [pendingStockIn, setPendingStockIn] = useState([]);
   const [recentStockIn, setRecentStockIn] = useState([]);
   const [todaySales, setTodaySales] = useState([]);
   const [summary, setSummary] = useState({
@@ -33,11 +35,12 @@ export default function App() {
     todayItemsQty: 0,
     totalProducts: 0,
     lowStockCount: 0,
+    pendingStockInCount: 0,
   });
   const [loadingInit, setLoadingInit] = useState(false);
   const [initError, setInitError] = useState('');
 
-  // ระบบแจ้งเตือน Toast มุมขวาบน
+  // ระบบแจ้งเตือน Toast มุมขวาล่าง
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, type = 'success') => {
@@ -65,7 +68,12 @@ export default function App() {
       const res = await api.getInitData();
       if (res && res.success) {
         setProducts(Array.isArray(res.products) ? res.products : []);
-        setRecentStockIn(Array.isArray(res.recentStockIn) ? res.recentStockIn : []);
+        setPendingStockIn(
+          Array.isArray(res.pendingStockIn) ? res.pendingStockIn : []
+        );
+        setRecentStockIn(
+          Array.isArray(res.recentStockIn) ? res.recentStockIn : []
+        );
         setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
         if (res.summary) {
           setSummary(res.summary);
@@ -76,7 +84,8 @@ export default function App() {
     } catch (err) {
       if (err?.code !== 'UNAUTHORIZED') {
         setInitError(
-          err?.message || 'เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบการ Deploy'
+          err?.message ||
+            'เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบการ Deploy'
         );
       }
     } finally {
@@ -100,6 +109,7 @@ export default function App() {
     clearStoredSession();
     setUser(null);
     setProducts([]);
+    setPendingStockIn([]);
     setRecentStockIn([]);
     setTodaySales([]);
     setLoginNotice('');
@@ -130,6 +140,7 @@ export default function App() {
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         lowStockCount={lowStockCount}
+        pendingVerifyCount={pendingStockIn.length}
       />
 
       {/* พื้นที่ฝั่งขวาทั้งหมด */}
@@ -189,6 +200,7 @@ export default function App() {
           {activeMenu === 'home' && (
             <DashboardPage
               products={products}
+              pendingStockIn={pendingStockIn}
               todaySales={todaySales}
               summary={summary}
               loading={loadingInit}
@@ -208,6 +220,17 @@ export default function App() {
           {activeMenu === 'stock-in' && (
             <StockInPage
               products={products}
+              recentStockIn={recentStockIn}
+              loading={loadingInit}
+              onRefresh={() => fetchInitData(true)}
+              onNavigate={setActiveMenu}
+              showToast={showToast}
+            />
+          )}
+
+          {activeMenu === 'verify-stock' && (
+            <VerifyStockPage
+              pendingStockIn={pendingStockIn}
               recentStockIn={recentStockIn}
               loading={loadingInit}
               onRefresh={() => fetchInitData(true)}

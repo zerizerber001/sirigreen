@@ -3,6 +3,7 @@ import {
   Home,
   Package,
   PackagePlus,
+  ClipboardCheck,
   ShoppingCart,
   Boxes,
   FileSpreadsheet,
@@ -14,9 +15,10 @@ export const MENU_ITEMS = [
   { id: 'home', label: '1. หน้าแรก', icon: Home },
   { id: 'products', label: '2. จัดการสินค้า', icon: Package },
   { id: 'stock-in', label: '3. รับเข้าสต็อค', icon: PackagePlus },
-  { id: 'pos', label: '4. ขายสินค้า', icon: ShoppingCart },
-  { id: 'stock-balance', label: '5. จำนวนสต็อคคงเหลือ', icon: Boxes },
-  { id: 'sales-report', label: '6. รายงานการขาย', icon: FileSpreadsheet },
+  { id: 'verify-stock', label: '4. ตรวจสอบรับสต็อค', icon: ClipboardCheck },
+  { id: 'pos', label: '5. ขายสินค้า', icon: ShoppingCart },
+  { id: 'stock-balance', label: '6. จำนวนสต็อคคงเหลือ', icon: Boxes },
+  { id: 'sales-report', label: '7. รายงานการขาย', icon: FileSpreadsheet },
 ];
 
 export default function Sidebar({
@@ -25,6 +27,7 @@ export default function Sidebar({
   isOpen,
   onClose,
   lowStockCount = 0,
+  pendingVerifyCount = 0,
 }) {
   return (
     <>
@@ -67,13 +70,15 @@ export default function Sidebar({
           </button>
         </div>
 
-        {/* รายการเมนูทั้ง 6 หน้า */}
+        {/* รายการเมนูทั้ง 7 หน้า */}
         <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
           {MENU_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeMenu === item.id;
             const showLowStockBadge =
               item.id === 'stock-balance' && lowStockCount > 0;
+            const showPendingBadge =
+              item.id === 'verify-stock' && pendingVerifyCount > 0;
 
             return (
               <button
@@ -97,6 +102,12 @@ export default function Sidebar({
                   />
                   <span className="truncate">{item.label}</span>
                 </span>
+
+                {showPendingBadge && (
+                  <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-rose-500 text-white shadow-2xs">
+                    {pendingVerifyCount}
+                  </span>
+                )}
 
                 {showLowStockBadge && (
                   <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-400 text-amber-950">

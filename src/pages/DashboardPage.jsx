@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ShoppingCart,
   PackagePlus,
+  ClipboardCheck,
   Boxes,
   Clock,
   ArrowRight,
@@ -13,6 +14,7 @@ import {
 
 export default function DashboardPage({
   products,
+  pendingStockIn = [],
   todaySales,
   summary,
   loading,
@@ -29,6 +31,33 @@ export default function DashboardPage({
 
   return (
     <div className="space-y-6">
+      {/* แจ้งเตือนเมื่อมีรายการรับสต็อครอผู้ขายตรวจสอบ */}
+      {pendingStockIn.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-200/80 text-amber-800 flex items-center justify-center shrink-0">
+              <ClipboardCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-amber-950">
+                มีรายการรับสต็อครอผู้ขายตรวจสอบ {pendingStockIn.length} รายการ
+              </div>
+              <div className="text-xs text-amber-800">
+                กรุณาตรวจนับและกดยืนยันเพื่อนำสินค้าเข้าสู่สต็อกพร้อมขาย
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('verify-stock')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold shadow-2xs transition"
+          >
+            <span>ไปหน้าตรวจสอบรับสต็อค</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* การ์ดสรุป 4 รายการหลัก */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex items-start justify-between">

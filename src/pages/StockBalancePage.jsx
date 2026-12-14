@@ -237,7 +237,16 @@ export default function StockBalancePage({
                       </td>
                       <td className="px-5 py-3.5 text-slate-600">{p.category}</td>
                       <td className="px-5 py-3.5 text-right text-slate-600 whitespace-nowrap">
-                        {Number(p.total_in).toLocaleString('th-TH')}
+                        <div>{Number(p.total_in).toLocaleString('th-TH')}</div>
+                        {Number(p.pending_in) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('verify-stock')}
+                            className="text-[11px] font-semibold text-amber-700 hover:underline"
+                          >
+                            (+{Number(p.pending_in).toLocaleString('th-TH')} รอตรวจ)
+                          </button>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-right text-slate-600 whitespace-nowrap">
                         {Number(p.total_sold).toLocaleString('th-TH')}

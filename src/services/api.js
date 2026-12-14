@@ -81,6 +81,8 @@ export const api = {
   getInitData: () => callApi('get_init_data'),
   saveProduct: (product) => callApi('save_product', product),
   addStockIn: (data) => callApi('add_stock_in', data),
+  verifyStockIn: (data) => callApi('verify_stock_in', data),
+  deleteStockIn: (record_id) => callApi('delete_stock_in', { record_id }),
   saveSale: (items) => callApi('save_sale', { items }),
   getSalesReport: (startDate, endDate) =>
     callApi('get_sales_report', { startDate, endDate }),
