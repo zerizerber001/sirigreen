@@ -1,0 +1,16 @@
+# Dependencies
+node_modules
+
+# Production build
+dist
+dist-ssr
+
+# Local env overrides
+.env.local
+.env.*.local
+
+# Logs & Editor
+*.log
+.DS_Store
+.vscode
+.idea
