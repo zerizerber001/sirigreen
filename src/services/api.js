@@ -1,5 +1,5 @@
 const DEFAULT_APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbyERY6z4f_w2p11djfA6NshyH-X3YTPcwU0MrbDAAhr3iUWNmMtHX1Yp0m5luEyQtBR_Q/exec';
+  'https://script.google.com/macros/s/AKfycbzMcNUjkFIxGe39oSBM80lW23-frIod7I8HiRcvZwM6azPMNlGyfztWxl7HB1pV7BL3IQ/exec';
 
 export const APPS_SCRIPT_URL =
   (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim() || DEFAULT_APPS_SCRIPT_URL;
