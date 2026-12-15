@@ -6,22 +6,89 @@ import {
   ClipboardCheck,
   ShoppingCart,
   Boxes,
+  PackageMinus,
   FileSpreadsheet,
   Leaf,
   X,
 } from 'lucide-react';
 
+export function normalizeRole(rawRole) {
+  const r = String(rawRole || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'pack') return 'pack';
+  if (r === 'sale' || r === 'seller') return 'sale';
+  return 'sale';
+}
+
 export const MENU_ITEMS = [
-  { id: 'home', label: '1. หน้าแรก', icon: Home },
-  { id: 'products', label: '2. จัดการสินค้า', icon: Package },
-  { id: 'stock-in', label: '3. รับเข้าสต็อค', icon: PackagePlus },
-  { id: 'verify-stock', label: '4. ตรวจสอบรับสต็อค', icon: ClipboardCheck },
-  { id: 'pos', label: '5. ขายสินค้า', icon: ShoppingCart },
-  { id: 'stock-balance', label: '6. จำนวนสต็อคคงเหลือ', icon: Boxes },
-  { id: 'sales-report', label: '7. รายงานการขาย', icon: FileSpreadsheet },
+  {
+    id: 'home',
+    label: '1. หน้าแรก',
+    icon: Home,
+    roles: ['admin'],
+  },
+  {
+    id: 'products',
+    label: '2. จัดการสินค้า',
+    icon: Package,
+    roles: ['admin', 'pack'],
+  },
+  {
+    id: 'stock-in',
+    label: '3. รับเข้าสต็อค',
+    icon: PackagePlus,
+    roles: ['admin', 'pack'],
+  },
+  {
+    id: 'verify-stock',
+    label: '4. ตรวจสอบรับสต็อค',
+    icon: ClipboardCheck,
+    roles: ['admin', 'sale'],
+  },
+  {
+    id: 'pos',
+    label: '5. ขายสินค้า',
+    icon: ShoppingCart,
+    roles: ['admin', 'sale'],
+  },
+  {
+    id: 'stock-balance',
+    label: '6. จำนวนสต็อคคงเหลือ',
+    icon: Boxes,
+    roles: ['admin', 'sale', 'pack'],
+  },
+  {
+    id: 'stock-out',
+    label: '7. ตัดสต็อก',
+    icon: PackageMinus,
+    roles: ['admin'],
+  },
+  {
+    id: 'sales-report',
+    label: '8. รายงานการขาย',
+    icon: FileSpreadsheet,
+    roles: ['admin'],
+  },
 ];
 
+export function getVisibleMenus(role) {
+  const norm = normalizeRole(role);
+  return MENU_ITEMS.filter((item) => item.roles.includes(norm));
+}
+
+export function canAccessMenu(role, menuId) {
+  const norm = normalizeRole(role);
+  const found = MENU_ITEMS.find((item) => item.id === menuId);
+  return Boolean(found && found.roles.includes(norm));
+}
+
+export function getDefaultMenuForRole(role) {
+  const visible = getVisibleMenus(role);
+  return visible.length > 0 ? visible[0].id : 'stock-balance';
+}
+
 export default function Sidebar({
+  userRole,
   activeMenu,
   onSelectMenu,
   isOpen,
@@ -29,6 +96,8 @@ export default function Sidebar({
   lowStockCount = 0,
   pendingVerifyCount = 0,
 }) {
+  const visibleMenus = getVisibleMenus(userRole);
+
   return (
     <>
       {/* ฉากหลังมืดเมื่อเปิด Sidebar บนมือถือ */}
@@ -70,9 +139,9 @@ export default function Sidebar({
           </button>
         </div>
 
-        {/* รายการเมนูทั้ง 7 หน้า */}
+        {/* รายการเมนูตามสิทธิ์ Role */}
         <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
-          {MENU_ITEMS.map((item) => {
+          {visibleMenus.map((item) => {
             const Icon = item.icon;
             const isActive = activeMenu === item.id;
             const showLowStockBadge =

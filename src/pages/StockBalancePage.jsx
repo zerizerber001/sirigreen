@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   XCircle,
   PackagePlus,
+  ClipboardCheck,
 } from 'lucide-react';
 
 export default function StockBalancePage({
   products,
   loading,
+  canStockIn = true,
+  canVerifyStock = true,
   onNavigate,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -181,14 +184,27 @@ export default function StockBalancePage({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('stock-in')}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition shrink-0"
-        >
-          <PackagePlus className="w-4 h-4" />
-          <span>ไปหน้ารับเข้าสต็อค</span>
-        </button>
+        {canStockIn ? (
+          <button
+            type="button"
+            onClick={() => onNavigate('stock-in')}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition shrink-0"
+          >
+            <PackagePlus className="w-4 h-4" />
+            <span>ไปหน้ารับเข้าสต็อค</span>
+          </button>
+        ) : (
+          canVerifyStock && (
+            <button
+              type="button"
+              onClick={() => onNavigate('verify-stock')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition shrink-0"
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span>ไปหน้าตรวจสอบรับสต็อค</span>
+            </button>
+          )
+        )}
       </div>
 
       {/* ตารางสรุปสต็อคคงเหลือ */}
@@ -202,6 +218,7 @@ export default function StockBalancePage({
                 <th className="px-5 py-3.5 font-semibold">หมวดหมู่</th>
                 <th className="px-5 py-3.5 font-semibold text-right">รับเข้าสะสม</th>
                 <th className="px-5 py-3.5 font-semibold text-right">ขายออกสะสม</th>
+                <th className="px-5 py-3.5 font-semibold text-right">ตัดสต็อกสะสม</th>
                 <th className="px-5 py-3.5 font-semibold text-right">คงเหลือ</th>
                 <th className="px-5 py-3.5 font-semibold text-center">สถานะสต็อค</th>
               </tr>
@@ -209,19 +226,20 @@ export default function StockBalancePage({
             <tbody className="divide-y divide-slate-100">
               {loading && products.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
+                  <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
                     กำลังโหลดข้อมูลสต็อค...
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
+                  <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
                     ไม่พบรายการสินค้าตามเงื่อนไขที่กรอง
                   </td>
                 </tr>
               ) : (
                 filteredProducts.map((p) => {
                   const stock = Number(p.stock) || 0;
+                  const totalOut = Number(p.total_out) || 0;
                   return (
                     <tr key={p.product_id} className="hover:bg-slate-50/80">
                       <td className="px-5 py-3.5 font-mono text-xs font-semibold text-slate-600 whitespace-nowrap">
@@ -238,18 +256,26 @@ export default function StockBalancePage({
                       <td className="px-5 py-3.5 text-slate-600">{p.category}</td>
                       <td className="px-5 py-3.5 text-right text-slate-600 whitespace-nowrap">
                         <div>{Number(p.total_in).toLocaleString('th-TH')}</div>
-                        {Number(p.pending_in) > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate('verify-stock')}
-                            className="text-[11px] font-semibold text-amber-700 hover:underline"
-                          >
-                            (+{Number(p.pending_in).toLocaleString('th-TH')} รอตรวจ)
-                          </button>
-                        )}
+                        {Number(p.pending_in) > 0 &&
+                          (canVerifyStock ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('verify-stock')}
+                              className="text-[11px] font-semibold text-amber-700 hover:underline"
+                            >
+                              (+{Number(p.pending_in).toLocaleString('th-TH')} รอตรวจ)
+                            </button>
+                          ) : (
+                            <div className="text-[11px] font-medium text-amber-700">
+                              (+{Number(p.pending_in).toLocaleString('th-TH')} รอตรวจ)
+                            </div>
+                          ))}
                       </td>
                       <td className="px-5 py-3.5 text-right text-slate-600 whitespace-nowrap">
                         {Number(p.total_sold).toLocaleString('th-TH')}
+                      </td>
+                      <td className="px-5 py-3.5 text-right text-rose-600 whitespace-nowrap">
+                        {totalOut > 0 ? `-${totalOut.toLocaleString('th-TH')}` : '0'}
                       </td>
                       <td
                         className={`px-5 py-3.5 text-right font-bold whitespace-nowrap ${

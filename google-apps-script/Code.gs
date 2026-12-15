@@ -2,11 +2,12 @@
  * ============================================================================
  * Sirigreen POS & Stock Management System - Google Apps Script Backend
  * ============================================================================
- * โครงสร้างฐานข้อมูล Google Sheets (4 แท็บ):
- * 1. users    : username | password_hash | name | role | status
- * 2. products : product_id | name | category | price | status | total_in | total_sold | stock
- * 3. stock_in : date | time | product_id | qty | note | recorded_by | status | original_qty | verified_by | verified_at | verify_note | record_id
- * 4. sales    : date | time | product_id | qty | unit_price | total_price | seller
+ * โครงสร้างฐานข้อมูล Google Sheets (5 แท็บ):
+ * 1. users     : username | password_hash | name | role (admin / sale / pack) | status
+ * 2. products  : product_id | name | category | price | status | total_in | total_sold | stock | total_out
+ * 3. stock_in  : date | time | product_id | qty | note | recorded_by | status | original_qty | verified_by | verified_at | verify_note | record_id
+ * 4. sales     : date | time | product_id | qty | unit_price | total_price | seller
+ * 5. stock_out : date | time | product_id | qty | reason | note | recorded_by
  */
 
 const TIMEZONE = 'Asia/Bangkok';
@@ -16,6 +17,7 @@ const SHEETS = {
   PRODUCTS: 'products',
   STOCK_IN: 'stock_in',
   SALES: 'sales',
+  STOCK_OUT: 'stock_out',
 };
 
 const STOCK_IN_HEADERS = [
@@ -33,8 +35,24 @@ const STOCK_IN_HEADERS = [
   'record_id',
 ];
 
+const STOCK_OUT_HEADERS = [
+  'date',
+  'time',
+  'product_id',
+  'qty',
+  'reason',
+  'note',
+  'recorded_by',
+];
+
 const VERIFIED_TOTAL_IN_FORMULA =
   '=MAP(A2:A, LAMBDA(id, IF(id="", "", SUMIFS(stock_in!D2:D, stock_in!C2:C, id, stock_in!G2:G, "verified"))))';
+const TOTAL_SOLD_FORMULA =
+  '=ARRAYFORMULA(IF(A2:A="","",SUMIF(sales!C2:C, A2:A, sales!D2:D)))';
+const TOTAL_OUT_FORMULA =
+  '=ARRAYFORMULA(IF(A2:A="","",SUMIF(stock_out!C2:C, A2:A, stock_out!D2:D)))';
+const STOCK_BALANCE_FORMULA =
+  '=ARRAYFORMULA(IF(A2:A="","",F2:F-G2:G-I2:I))';
 
 /**
  * รองรับ GET เพื่อทดสอบว่า Web App ทำงานปกติ
@@ -79,26 +97,52 @@ function doPost(e) {
       });
     }
 
+    const userRole = normalizeRole_(authUser.role);
+
     switch (action) {
       case 'get_init_data':
         return jsonResponse_(handleGetInitData_());
 
       case 'save_product':
+        if (!hasRole_(userRole, ['admin', 'pack'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
         return jsonResponse_(withScriptLock_(() => handleSaveProduct_(payload)));
 
       case 'add_stock_in':
+        if (!hasRole_(userRole, ['admin', 'pack'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
         return jsonResponse_(withScriptLock_(() => handleAddStockIn_(payload, authUser)));
 
       case 'verify_stock_in':
+        if (!hasRole_(userRole, ['admin', 'sale'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
         return jsonResponse_(withScriptLock_(() => handleVerifyStockIn_(payload, authUser)));
 
       case 'delete_stock_in':
+        if (!hasRole_(userRole, ['admin', 'sale'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
         return jsonResponse_(withScriptLock_(() => handleDeleteStockIn_(payload)));
 
       case 'save_sale':
+        if (!hasRole_(userRole, ['admin', 'sale'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
         return jsonResponse_(withScriptLock_(() => handleSaveSale_(payload, authUser)));
 
+      case 'add_stock_out':
+        if (!hasRole_(userRole, ['admin'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
+        return jsonResponse_(withScriptLock_(() => handleAddStockOut_(payload, authUser)));
+
       case 'get_sales_report':
+        if (!hasRole_(userRole, ['admin'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
         return jsonResponse_(handleGetSalesReport_(payload));
 
       default:
@@ -121,6 +165,7 @@ function doPost(e) {
 
 /**
  * ตรวจสอบชื่อผู้ใช้และรหัสผ่าน (SHA-256)
+ * รองรับ role: admin | sale (หรือ seller เดิม) | pack
  */
 function handleLogin_(payload) {
   const usernameInput = String(payload.username || '').trim();
@@ -154,7 +199,7 @@ function handleLogin_(payload) {
       const user = {
         username: username,
         name: String(rawName || username).trim(),
-        role: String(rawRole || 'seller').trim().toLowerCase(),
+        role: normalizeRole_(rawRole),
       };
 
       const token = Utilities.getUuid();
@@ -177,9 +222,10 @@ function handleLogin_(payload) {
 
 /**
  * ดึงข้อมูลเริ่มต้นทั้งหมด:
- * - รายการสินค้า (นับสต็อกเฉพาะที่ verified แล้ว + แจ้งยอด pending_in)
- * - รายการรับสต็อคที่รอตรวจสอบทั้งหมด (pendingStockIn)
+ * - รายการสินค้า (stock = total_in[verified] - total_sold - total_out)
+ * - รายการรับสต็อคที่รอตรวจสอบ (pendingStockIn)
  * - ประวัติรับเข้าสต็อคล่าสุด (recentStockIn)
+ * - ประวัติตัดสต็อกล่าสุด (recentStockOut)
  * - ยอดขายและรายการขายวันนี้
  */
 function handleGetInitData_() {
@@ -187,14 +233,16 @@ function handleGetInitData_() {
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
+  const stockOutSheet = ensureStockOutSheet_(ss);
 
   ensureStockInSchema_(stockInSheet);
   ensureProductFormulas_(productsSheet);
 
   const stockInRows = getDataRows_(stockInSheet, 12);
   const salesRows = getDataRows_(salesSheet, 7);
+  const stockOutRows = getDataRows_(stockOutSheet, 7);
 
-  // นับเข้าสต็อกพร้อมขายเฉพาะรายการที่ status === 'verified' เท่านั้น
+  // 1. คำนวณยอดรับเข้า (แยก verified กับ pending), ยอดขายออก, และยอดตัดสต็อก
   const verifiedInSumMap = {};
   const pendingInSumMap = {};
 
@@ -218,8 +266,15 @@ function handleGetInitData_() {
     if (pid) salesSumMap[pid] = (salesSumMap[pid] || 0) + qty;
   });
 
-  // 1. รายการสินค้าทั้งหมด
-  const productRows = getDataRows_(productsSheet, 8);
+  const stockOutSumMap = {};
+  stockOutRows.forEach((r) => {
+    const pid = String(r[2] || '').trim();
+    const qty = Number(r[3]) || 0;
+    if (pid) stockOutSumMap[pid] = (stockOutSumMap[pid] || 0) + qty;
+  });
+
+  // 2. รายการสินค้าทั้งหมด
+  const productRows = getDataRows_(productsSheet, 9);
   const products = [];
   const productMap = {};
 
@@ -230,7 +285,8 @@ function handleGetInitData_() {
     const totalIn = verifiedInSumMap[productId] || 0;
     const pendingIn = pendingInSumMap[productId] || 0;
     const totalSold = salesSumMap[productId] || 0;
-    const stock = totalIn - totalSold;
+    const totalOut = stockOutSumMap[productId] || 0;
+    const stock = totalIn - totalSold - totalOut;
 
     const item = {
       product_id: productId,
@@ -244,6 +300,7 @@ function handleGetInitData_() {
       total_in: totalIn,
       pending_in: pendingIn,
       total_sold: totalSold,
+      total_out: totalOut,
       stock: stock,
     };
 
@@ -251,7 +308,7 @@ function handleGetInitData_() {
     productMap[productId] = item;
   });
 
-  // 2. รายการรอตรวจสอบทั้งหมด (pendingStockIn) และประวัติรับเข้าล่าสุด (recentStockIn)
+  // 3. รายการรอตรวจสอบทั้งหมด (pendingStockIn) และประวัติรับเข้าล่าสุด (recentStockIn)
   const pendingStockIn = [];
   const recentStockIn = [];
 
@@ -292,7 +349,27 @@ function handleGetInitData_() {
     }
   }
 
-  // 3. สรุปยอดขายวันนี้และรายการขายของวันนี้
+  // 4. ประวัติตัดสต็อกล่าสุด (recentStockOut 40 รายการล่าสุด)
+  const recentStockOut = [];
+  for (let i = stockOutRows.length - 1; i >= 0 && recentStockOut.length < 40; i--) {
+    const r = stockOutRows[i];
+    const pid = String(r[2] || '').trim();
+    if (!pid) continue;
+
+    recentStockOut.push({
+      date: formatSheetDate_(r[0]),
+      time: formatSheetTime_(r[1]),
+      product_id: pid,
+      product_name: productMap[pid] ? productMap[pid].name : pid,
+      category: productMap[pid] ? productMap[pid].category : '-',
+      qty: Number(r[3]) || 0,
+      reason: String(r[4] || '-'),
+      note: String(r[5] || ''),
+      recorded_by: String(r[6] || '-'),
+    });
+  }
+
+  // 5. สรุปยอดขายวันนี้และรายการขายของวันนี้
   const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
   const todaySales = [];
   let todaySalesAmount = 0;
@@ -340,6 +417,7 @@ function handleGetInitData_() {
     products: products,
     pendingStockIn: pendingStockIn,
     recentStockIn: recentStockIn,
+    recentStockOut: recentStockOut,
     todaySales: todaySales,
     summary: {
       todaySalesAmount: todaySalesAmount,
@@ -373,7 +451,9 @@ function handleSaveProduct_(payload) {
     return { success: false, message: 'ราคาสินค้าต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป' };
   }
 
-  const sheet = getRequiredSheet_(SHEETS.PRODUCTS);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureStockOutSheet_(ss);
+  const sheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const lastRow = sheet.getLastRow();
 
   // กรณีแก้ไขสินค้าเดิม
@@ -446,7 +526,9 @@ function handleAddStockIn_(payload, authUser) {
     return { success: false, message: 'จำนวนรับเข้าต้องเป็นจำนวนเต็มบวก (มากกว่า 0)' };
   }
 
-  const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureStockOutSheet_(ss);
+  const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const productRows = getDataRows_(productsSheet, 5);
   const foundProduct = productRows.find(
     (r) => String(r[0] || '').trim() === productId
@@ -456,7 +538,7 @@ function handleAddStockIn_(payload, authUser) {
     return { success: false, message: 'ไม่พบรหัสสินค้า ' + productId + ' ในระบบ' };
   }
 
-  const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN);
+  const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   ensureStockInSchema_(stockInSheet);
   ensureProductFormulas_(productsSheet);
 
@@ -516,6 +598,7 @@ function handleVerifyStockIn_(payload, authUser) {
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureStockOutSheet_(ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   ensureStockInSchema_(stockInSheet);
@@ -543,7 +626,6 @@ function handleVerifyStockIn_(payload, authUser) {
       ? Number(rowValues[7]) || Number(rowValues[3]) || 0
       : Number(rowValues[3]) || 0;
 
-  // บังคับใส่หมายเหตุหากมีการปรับเปลี่ยนจำนวนจากยอดเดิม
   if (newQty !== originalQty && !verifyNote) {
     return {
       success: false,
@@ -559,7 +641,6 @@ function handleVerifyStockIn_(payload, authUser) {
   const verifiedBy = authUser.name || authUser.username;
   const verifiedAt = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
 
-  // อัปเดตคอลัมน์ D (qty) และคอลัมน์ G-L (status, original_qty, verified_by, verified_at, verify_note, record_id)
   stockInSheet.getRange(rowIndex, 4).setValue(newQty);
   stockInSheet.getRange(rowIndex, 10).setNumberFormat('@');
   stockInSheet
@@ -618,8 +699,89 @@ function handleDeleteStockIn_(payload) {
 }
 
 /**
+ * บันทึกตัดสต็อก (ของเสีย / ชำรุด / หมดอายุ / ปรับยอด) ลงแท็บ stock_out (เฉพาะ admin)
+ * - หักออกจากสต็อกคงเหลือจริง แต่ไม่นับเป็นยอดขาย
+ * - ตรวจสอบสต็อกคงเหลือจริงก่อนตัดเสมอ ห้ามตัดเกินสต็อกที่มี
+ * - บังคับระบุสาเหตุและหมายเหตุ
+ */
+function handleAddStockOut_(payload, authUser) {
+  const productId = String(payload.product_id || '').trim();
+  const qty = Number(payload.qty);
+  const reason = String(payload.reason || '').trim();
+  const note = String(payload.note || '').trim();
+
+  if (!productId) {
+    return { success: false, message: 'กรุณาเลือกสินค้าที่ต้องการตัดสต็อก' };
+  }
+  if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
+    return { success: false, message: 'จำนวนที่ตัดสต็อกต้องเป็นจำนวนเต็มมากกว่า 0' };
+  }
+  if (!reason) {
+    return { success: false, message: 'กรุณาเลือกสาเหตุการตัดสต็อก' };
+  }
+  if (!note) {
+    return { success: false, message: 'กรุณาระบุรายละเอียด/หมายเหตุการตัดสต็อก' };
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
+  const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
+  const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
+  const stockOutSheet = ensureStockOutSheet_(ss);
+
+  ensureStockInSchema_(stockInSheet);
+  ensureProductFormulas_(productsSheet);
+
+  const productRows = getDataRows_(productsSheet, 5);
+  const foundProduct = productRows.find(
+    (r) => String(r[0] || '').trim() === productId
+  );
+  if (!foundProduct) {
+    return { success: false, message: 'ไม่พบรหัสสินค้า ' + productId + ' ในระบบ' };
+  }
+
+  const stockMap = computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet);
+  const availableStock = stockMap[productId] || 0;
+
+  if (qty > availableStock) {
+    return {
+      success: false,
+      message:
+        'ไม่สามารถตัดสต็อกเกินจำนวนคงเหลือได้ ("' +
+        String(foundProduct[1] || productId) +
+        '" คงเหลือ ' +
+        availableStock +
+        ' ชิ้น)',
+    };
+  }
+
+  const now = new Date();
+  const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
+  const recordedBy = authUser.name || authUser.username;
+
+  const nextRow = stockOutSheet.getLastRow() + 1;
+  stockOutSheet.getRange(nextRow, 1, 1, 2).setNumberFormat('@');
+  stockOutSheet
+    .getRange(nextRow, 1, 1, 7)
+    .setValues([[dateStr, timeStr, productId, qty, reason, note, recordedBy]]);
+
+  SpreadsheetApp.flush();
+
+  return {
+    success: true,
+    message:
+      'ตัดสต็อก "' +
+      String(foundProduct[1] || productId) +
+      '" จำนวน ' +
+      qty +
+      ' ชิ้น เรียบร้อยแล้ว',
+  };
+}
+
+/**
  * บันทึกการขายสินค้าลงแท็บ sales (รองรับหลายรายการใน 1 บิล)
- * - ตรวจสอบสต็อกคงเหลือจริง (นับเฉพาะ stock_in ที่ verified แล้วเท่านั้น)
+ * - ตรวจสอบสต็อกคงเหลือจริง (verified stock_in - sales - stock_out)
  * - ดึงราคาจริงจากแท็บ products มาคำนวณ total_price เอง
  */
 function handleSaveSale_(payload, authUser) {
@@ -632,26 +794,12 @@ function handleSaveSale_(payload, authUser) {
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
+  const stockOutSheet = ensureStockOutSheet_(ss);
 
   ensureStockInSchema_(stockInSheet);
 
-  // คำนวณสต็อกคงเหลือจริงจาก stock_in (เฉพาะ verified) หักลบ sales
-  const stockMap = {};
-  getDataRows_(stockInSheet, 7).forEach((r) => {
-    const pid = String(r[2] || '').trim();
-    const q = Number(r[3]) || 0;
-    const st = normalizeStockInStatus_(r[6]);
-    if (pid && st === 'verified') {
-      stockMap[pid] = (stockMap[pid] || 0) + q;
-    }
-  });
-  getDataRows_(salesSheet, 4).forEach((r) => {
-    const pid = String(r[2] || '').trim();
-    const q = Number(r[3]) || 0;
-    if (pid) stockMap[pid] = (stockMap[pid] || 0) - q;
-  });
+  const stockMap = computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet);
 
-  // ดึงราคาจริงและสถานะสินค้าจากแท็บ products
   const productInfoMap = {};
   getDataRows_(productsSheet, 5).forEach((r) => {
     const pid = String(r[0] || '').trim();
@@ -700,7 +848,7 @@ function handleSaveSale_(payload, authUser) {
         message:
           'สต็อกพร้อมขายของ "' +
           prod.name +
-          '" ไม่เพียงพอ (คงเหลือที่ยืนยันแล้ว ' +
+          '" ไม่เพียงพอ (คงเหลือ ' +
           prod.availableStock +
           ' ชิ้น แต่ต้องการขาย ' +
           reqQty +
@@ -821,15 +969,84 @@ function handleGetSalesReport_(payload) {
  * Helper Utilities & Setup Script
  * ========================================================================== */
 
+function normalizeRole_(rawRole) {
+  const r = String(rawRole || '').trim().toLowerCase();
+  if (r === 'admin') return 'admin';
+  if (r === 'pack') return 'pack';
+  if (r === 'sale' || r === 'seller') return 'sale';
+  return 'sale';
+}
+
+function hasRole_(userRole, allowedRoles) {
+  return allowedRoles.indexOf(normalizeRole_(userRole)) !== -1;
+}
+
+function forbiddenResponse_(userRole) {
+  return {
+    success: false,
+    code: 'FORBIDDEN',
+    message: 'สิทธิ์ผู้ใช้งานของคุณ (' + userRole + ') ไม่ได้รับอนุญาตให้ทำรายการนี้',
+  };
+}
+
+function computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet) {
+  const stockMap = {};
+
+  getDataRows_(stockInSheet, 7).forEach((r) => {
+    const pid = String(r[2] || '').trim();
+    const q = Number(r[3]) || 0;
+    const st = normalizeStockInStatus_(r[6]);
+    if (pid && st === 'verified') {
+      stockMap[pid] = (stockMap[pid] || 0) + q;
+    }
+  });
+
+  getDataRows_(salesSheet, 4).forEach((r) => {
+    const pid = String(r[2] || '').trim();
+    const q = Number(r[3]) || 0;
+    if (pid) stockMap[pid] = (stockMap[pid] || 0) - q;
+  });
+
+  if (stockOutSheet) {
+    getDataRows_(stockOutSheet, 4).forEach((r) => {
+      const pid = String(r[2] || '').trim();
+      const q = Number(r[3]) || 0;
+      if (pid) stockMap[pid] = (stockMap[pid] || 0) - q;
+    });
+  }
+
+  return stockMap;
+}
+
 function normalizeStockInStatus_(rawStatus) {
   const s = String(rawStatus || '').trim().toLowerCase();
   if (s === 'pending') return 'pending';
-  // กรณีข้อมูลเก่าก่อนเพิ่มฟีเจอร์ตรวจสอบ (ช่อง status ว่าง) ถือว่า verified แล้ว
   return 'verified';
 }
 
 /**
- * ตรวจสอบหัวตาราง stock_in ให้ครบ 12 คอลัมน์ และเติมค่าเริ่มต้นให้แถวข้อมูลเก่าที่ยังไม่มี status / record_id
+ * สร้างหรืออัปเดตหัวตารางแท็บ stock_out อัตโนมัติหากยังไม่มี
+ */
+function ensureStockOutSheet_(ss) {
+  const spreadsheet = ss || SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = spreadsheet.getSheetByName(SHEETS.STOCK_OUT);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(SHEETS.STOCK_OUT);
+    sheet
+      .getRange(1, 1, 1, STOCK_OUT_HEADERS.length)
+      .setValues([STOCK_OUT_HEADERS])
+      .setFontWeight('bold');
+  } else if (sheet.getLastRow() < 1) {
+    sheet
+      .getRange(1, 1, 1, STOCK_OUT_HEADERS.length)
+      .setValues([STOCK_OUT_HEADERS])
+      .setFontWeight('bold');
+  }
+  return sheet;
+}
+
+/**
+ * ตรวจสอบหัวตาราง stock_in ให้ครบ 12 คอลัมน์ และเติมค่าเริ่มต้นให้แถวข้อมูลเก่า
  */
 function ensureStockInSchema_(stockInSheet) {
   const headerRange = stockInSheet.getRange(1, 1, 1, STOCK_IN_HEADERS.length);
@@ -935,7 +1152,7 @@ function getRequiredSheet_(name, ss) {
     throw new Error(
       'ไม่พบแท็บชีตชื่อ "' +
         name +
-        '" กรุณาสร้างแท็บให้ครบทั้ง 4 แท็บ (users, products, stock_in, sales) หรือรันฟังก์ชัน setupSheets()'
+        '" กรุณาสร้างแท็บให้ครบ หรือรันฟังก์ชัน setupSheets()'
     );
   }
   return sheet;
@@ -948,23 +1165,27 @@ function getDataRows_(sheet, numCols) {
 }
 
 function ensureProductFormulas_(productsSheet) {
+  const i1Header = String(productsSheet.getRange('I1').getValue() || '').trim();
+  if (i1Header !== 'total_out') {
+    productsSheet.getRange('I1').setValue('total_out').setFontWeight('bold');
+  }
+
   const f2Formula = String(productsSheet.getRange('F2').getFormula() || '').trim();
   const g2Formula = String(productsSheet.getRange('G2').getFormula() || '').trim();
   const h2Formula = String(productsSheet.getRange('H2').getFormula() || '').trim();
+  const i2Formula = String(productsSheet.getRange('I2').getFormula() || '').trim();
 
-  // อัปเกรดสูตร F2 ให้นับเฉพาะ stock_in ที่ status = "verified" อัตโนมัติ
   if (!f2Formula || f2Formula.indexOf('verified') === -1) {
     productsSheet.getRange('F2').setFormula(VERIFIED_TOTAL_IN_FORMULA);
   }
   if (!g2Formula) {
-    productsSheet
-      .getRange('G2')
-      .setFormula('=ARRAYFORMULA(IF(A2:A="","",SUMIF(sales!C2:C, A2:A, sales!D2:D)))');
+    productsSheet.getRange('G2').setFormula(TOTAL_SOLD_FORMULA);
   }
-  if (!h2Formula) {
-    productsSheet
-      .getRange('H2')
-      .setFormula('=ARRAYFORMULA(IF(A2:A="","",F2:F-G2:G))');
+  if (!i2Formula) {
+    productsSheet.getRange('I2').setFormula(TOTAL_OUT_FORMULA);
+  }
+  if (!h2Formula || h2Formula.indexOf('I2:I') === -1) {
+    productsSheet.getRange('H2').setFormula(STOCK_BALANCE_FORMULA);
   }
 }
 
@@ -1005,7 +1226,7 @@ function jsonResponse_(obj) {
 }
 
 /**
- * ฟังก์ชันช่วยตั้งค่าเริ่มต้นทั้ง 4 แท็บใน Google Sheets อัตโนมัติ (เลือกกดรันครั้งเดียวใน Apps Script ได้เลย)
+ * ฟังก์ชันช่วยตั้งค่าเริ่มต้นทั้ง 5 แท็บใน Google Sheets อัตโนมัติ (เลือกกดรันครั้งเดียวใน Apps Script ได้เลย)
  */
 function setupSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1026,6 +1247,7 @@ function setupSheets() {
         'total_in',
         'total_sold',
         'stock',
+        'total_out',
       ],
     },
     {
@@ -1035,6 +1257,10 @@ function setupSheets() {
     {
       name: SHEETS.SALES,
       headers: ['date', 'time', 'product_id', 'qty', 'unit_price', 'total_price', 'seller'],
+    },
+    {
+      name: SHEETS.STOCK_OUT,
+      headers: STOCK_OUT_HEADERS,
     },
   ];
 
@@ -1056,7 +1282,11 @@ function setupSheets() {
   if (usersSheet.getLastRow() < 2) {
     usersSheet
       .getRange(2, 1, 1, 5)
-      .setValues([['admin', sha256Hex_('123456'), 'ผู้ดูแลระบบ Sirigreen', 'admin', 'active']]);
+      .setValues([
+        ['admin', sha256Hex_('123456'), 'ผู้ดูแลระบบ Sirigreen', 'admin', 'active'],
+        ['sale01', sha256Hex_('123456'), 'พนักงานขาย', 'sale', 'active'],
+        ['pack01', sha256Hex_('123456'), 'ฝ่ายแพ็ค/คลังสินค้า', 'pack', 'active'],
+      ]);
   }
 
   SpreadsheetApp.flush();

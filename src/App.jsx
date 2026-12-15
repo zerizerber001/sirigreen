@@ -7,7 +7,12 @@ import {
   setUnauthorizedHandler,
 } from './services/api';
 import LoginPage from './components/LoginPage';
-import Sidebar, { MENU_ITEMS } from './components/Sidebar';
+import Sidebar, {
+  MENU_ITEMS,
+  normalizeRole,
+  canAccessMenu,
+  getDefaultMenuForRole,
+} from './components/Sidebar';
 import TopHeader from './components/TopHeader';
 import DashboardPage from './pages/DashboardPage';
 import ProductsPage from './pages/ProductsPage';
@@ -15,18 +20,23 @@ import StockInPage from './pages/StockInPage';
 import VerifyStockPage from './pages/VerifyStockPage';
 import PosPage from './pages/PosPage';
 import StockBalancePage from './pages/StockBalancePage';
+import StockOutPage from './pages/StockOutPage';
 import SalesReportPage from './pages/SalesReportPage';
 
 export default function App() {
   const [user, setUser] = useState(() => getStoredSession()?.user || null);
   const [loginNotice, setLoginNotice] = useState('');
-  const [activeMenu, setActiveMenu] = useState('home');
+  const [activeMenu, setActiveMenu] = useState(() => {
+    const initialUser = getStoredSession()?.user;
+    return initialUser ? getDefaultMenuForRole(initialUser.role) : 'home';
+  });
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // ข้อมูลหลักจาก Google Sheets
   const [products, setProducts] = useState([]);
   const [pendingStockIn, setPendingStockIn] = useState([]);
   const [recentStockIn, setRecentStockIn] = useState([]);
+  const [recentStockOut, setRecentStockOut] = useState([]);
   const [todaySales, setTodaySales] = useState([]);
   const [summary, setSummary] = useState({
     todaySalesAmount: 0,
@@ -53,13 +63,28 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // ลงทะเบียนตัวดักจับเมื่อ Token หมดอายุ (UNAUTHORIZED) เพื่อเด้งกลับหน้า Login อัตโนมัติ
   useEffect(() => {
     setUnauthorizedHandler((msg) => {
       setUser(null);
       setLoginNotice(msg || 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง');
     });
   }, []);
+
+  // ป้องกันกรณีเปิดค้างอยู่ในเมนูที่ Role ปัจจุบันไม่มีสิทธิ์เข้าถึง
+  useEffect(() => {
+    if (user && !canAccessMenu(user.role, activeMenu)) {
+      setActiveMenu(getDefaultMenuForRole(user.role));
+    }
+  }, [user, activeMenu]);
+
+  const handleNavigate = useCallback(
+    (menuId) => {
+      if (user && canAccessMenu(user.role, menuId)) {
+        setActiveMenu(menuId);
+      }
+    },
+    [user]
+  );
 
   const fetchInitData = useCallback(async (silent = false) => {
     if (!silent) setLoadingInit(true);
@@ -73,6 +98,9 @@ export default function App() {
         );
         setRecentStockIn(
           Array.isArray(res.recentStockIn) ? res.recentStockIn : []
+        );
+        setRecentStockOut(
+          Array.isArray(res.recentStockOut) ? res.recentStockOut : []
         );
         setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
         if (res.summary) {
@@ -101,7 +129,7 @@ export default function App() {
 
   const handleLoginSuccess = (loggedInUser) => {
     setLoginNotice('');
-    setActiveMenu('home');
+    setActiveMenu(getDefaultMenuForRole(loggedInUser.role));
     setUser(loggedInUser);
   };
 
@@ -111,6 +139,7 @@ export default function App() {
     setProducts([]);
     setPendingStockIn([]);
     setRecentStockIn([]);
+    setRecentStockOut([]);
     setTodaySales([]);
     setLoginNotice('');
   };
@@ -124,8 +153,13 @@ export default function App() {
     );
   }
 
+  const userRole = normalizeRole(user.role);
+  const safeMenuId = canAccessMenu(userRole, activeMenu)
+    ? activeMenu
+    : getDefaultMenuForRole(userRole);
+
   const currentMenuObj =
-    MENU_ITEMS.find((m) => m.id === activeMenu) || MENU_ITEMS[0];
+    MENU_ITEMS.find((m) => m.id === safeMenuId) || MENU_ITEMS[0];
 
   const lowStockCount = products.filter(
     (p) => p.status === 'active' && Number(p.stock) < 5
@@ -133,10 +167,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-800">
-      {/* แถบเมนูด้านข้าง */}
+      {/* แถบเมนูด้านข้างตามสิทธิ์ Role */}
       <Sidebar
-        activeMenu={activeMenu}
-        onSelectMenu={setActiveMenu}
+        userRole={userRole}
+        activeMenu={safeMenuId}
+        onSelectMenu={handleNavigate}
         isOpen={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         lowStockCount={lowStockCount}
@@ -197,18 +232,18 @@ export default function App() {
 
         {/* พื้นที่แสดงเนื้อหาตามเมนูที่เลือก (ไม่ใช้ BrowserRouter) */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
-          {activeMenu === 'home' && (
+          {safeMenuId === 'home' && (
             <DashboardPage
               products={products}
               pendingStockIn={pendingStockIn}
               todaySales={todaySales}
               summary={summary}
               loading={loadingInit}
-              onNavigate={setActiveMenu}
+              onNavigate={handleNavigate}
             />
           )}
 
-          {activeMenu === 'products' && (
+          {safeMenuId === 'products' && (
             <ProductsPage
               products={products}
               loading={loadingInit}
@@ -217,18 +252,20 @@ export default function App() {
             />
           )}
 
-          {activeMenu === 'stock-in' && (
+          {safeMenuId === 'stock-in' && (
             <StockInPage
               products={products}
               recentStockIn={recentStockIn}
               loading={loadingInit}
               onRefresh={() => fetchInitData(true)}
-              onNavigate={setActiveMenu}
+              onNavigate={
+                canAccessMenu(userRole, 'verify-stock') ? handleNavigate : null
+              }
               showToast={showToast}
             />
           )}
 
-          {activeMenu === 'verify-stock' && (
+          {safeMenuId === 'verify-stock' && (
             <VerifyStockPage
               pendingStockIn={pendingStockIn}
               recentStockIn={recentStockIn}
@@ -238,7 +275,7 @@ export default function App() {
             />
           )}
 
-          {activeMenu === 'pos' && (
+          {safeMenuId === 'pos' && (
             <PosPage
               products={products}
               loading={loadingInit}
@@ -247,15 +284,27 @@ export default function App() {
             />
           )}
 
-          {activeMenu === 'stock-balance' && (
+          {safeMenuId === 'stock-balance' && (
             <StockBalancePage
               products={products}
               loading={loadingInit}
-              onNavigate={setActiveMenu}
+              canStockIn={canAccessMenu(userRole, 'stock-in')}
+              canVerifyStock={canAccessMenu(userRole, 'verify-stock')}
+              onNavigate={handleNavigate}
             />
           )}
 
-          {activeMenu === 'sales-report' && (
+          {safeMenuId === 'stock-out' && (
+            <StockOutPage
+              products={products}
+              recentStockOut={recentStockOut}
+              loading={loadingInit}
+              onRefresh={() => fetchInitData(true)}
+              showToast={showToast}
+            />
+          )}
+
+          {safeMenuId === 'sales-report' && (
             <SalesReportPage showToast={showToast} />
           )}
         </main>

@@ -83,6 +83,7 @@ export const api = {
   addStockIn: (data) => callApi('add_stock_in', data),
   verifyStockIn: (data) => callApi('verify_stock_in', data),
   deleteStockIn: (record_id) => callApi('delete_stock_in', { record_id }),
+  addStockOut: (data) => callApi('add_stock_out', data),
   saveSale: (items) => callApi('save_sale', { items }),
   getSalesReport: (startDate, endDate) =>
     callApi('get_sales_report', { startDate, endDate }),
