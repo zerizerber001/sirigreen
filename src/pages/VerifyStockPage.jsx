@@ -15,6 +15,10 @@ import { api } from '../services/api';
 
 export default function VerifyStockPage({
   pendingStockIn,
+  setPendingStockIn,
+  setProducts,
+  beginMutation,
+  endMutation,
   recentStockIn,
   loading,
   onRefresh,
@@ -64,8 +68,31 @@ export default function VerifyStockPage({
     [pendingStockIn]
   );
 
-  // กดยืนยันรับครบตามจำนวนเดิมทันที
+  // กดยืนยันรับครบตามจำนวนเดิมทันที (Optimistic UI)
   const handleQuickVerify = async (item) => {
+    const prevPending = pendingStockIn;
+    if (setPendingStockIn) {
+      setPendingStockIn((prev) =>
+        prev.filter((r) => r.record_id !== item.record_id)
+      );
+    }
+    if (setProducts) {
+      const addQty = Number(item.qty) || 0;
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.product_id === item.product_id
+            ? {
+                ...p,
+                total_in: (Number(p.total_in) || 0) + addQty,
+                pending_in: Math.max(0, (Number(p.pending_in) || 0) - addQty),
+                stock: (Number(p.stock) || 0) + addQty,
+              }
+            : p
+        )
+      );
+    }
+
+    beginMutation?.();
     setProcessingId(item.record_id);
     try {
       const res = await api.verifyStockIn({
@@ -74,14 +101,18 @@ export default function VerifyStockPage({
         verify_note: '',
       });
 
+      endMutation?.();
       if (res && res.success) {
         showToast(res.message || 'ยืนยันรับสต็อคเรียบร้อยแล้ว');
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
+        if (setPendingStockIn) setPendingStockIn(prevPending);
         showToast(res?.message || 'ไม่สามารถยืนยันรายการได้', 'error');
         await onRefresh();
       }
     } catch (err) {
+      endMutation?.();
+      if (setPendingStockIn) setPendingStockIn(prevPending);
       if (err?.code !== 'UNAUTHORIZED') {
         showToast(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ', 'error');
       }
@@ -126,7 +157,7 @@ export default function VerifyStockPage({
       if (res && res.success) {
         showToast(res.message || 'บันทึกการตรวจรับสต็อคเรียบร้อยแล้ว');
         setAdjustItem(null);
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
         showToast(res?.message || 'ไม่สามารถบันทึกการตรวจรับได้', 'error');
       }
@@ -139,21 +170,35 @@ export default function VerifyStockPage({
     }
   };
 
-  // ยืนยันการลบรายการรอตรวจ
+  // ยืนยันการลบรายการรอตรวจ (Optimistic UI)
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
+    const target = deleteTarget;
+    const prevPending = pendingStockIn;
+
+    setDeleteTarget(null);
+    if (setPendingStockIn) {
+      setPendingStockIn((prev) =>
+        prev.filter((r) => r.record_id !== target.record_id)
+      );
+    }
+
+    beginMutation?.();
     setDeleting(true);
     try {
-      const res = await api.deleteStockIn(deleteTarget.record_id);
+      const res = await api.deleteStockIn(target.record_id);
+      endMutation?.();
       if (res && res.success) {
         showToast(res.message || 'ลบรายการรับสต็อคเรียบร้อยแล้ว');
-        setDeleteTarget(null);
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
+        if (setPendingStockIn) setPendingStockIn(prevPending);
         showToast(res?.message || 'ไม่สามารถลบรายการได้', 'error');
         await onRefresh();
       }
     } catch (err) {
+      endMutation?.();
+      if (setPendingStockIn) setPendingStockIn(prevPending);
       if (err?.code !== 'UNAUTHORIZED') {
         showToast(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ', 'error');
       }

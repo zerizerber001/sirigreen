@@ -17,6 +17,9 @@ const SUGGESTED_TYPES = ['พร้อมทาน', 'สลัด', 'ผัก/
 
 export default function ProductsPage({
   products,
+  setProducts,
+  beginMutation,
+  endMutation,
   loading,
   onRefresh,
   showToast,
@@ -145,7 +148,57 @@ export default function ProductsPage({
     }
 
     const isAddingNew = !formData.product_id;
+    const optimisticId = isAddingNew ? previewNextId : formData.product_id;
+    const prevSnapshot = products;
 
+    // Optimistic UI: อัปเดตตารางบนหน้าจอทันทีโดยไม่ต้องรอรอบเน็ตเวิร์ก
+    if (setProducts) {
+      if (isAddingNew) {
+        setProducts((prev) => [
+          ...prev,
+          {
+            product_id: optimisticId,
+            name: trimmedName,
+            category: trimmedCat,
+            price: numericPrice,
+            status: formData.status,
+            total_in: 0,
+            pending_in: 0,
+            total_sold: 0,
+            total_out: 0,
+            stock: 0,
+          },
+        ]);
+      } else {
+        setProducts((prev) =>
+          prev.map((item) =>
+            item.product_id === formData.product_id
+              ? {
+                  ...item,
+                  name: trimmedName,
+                  category: trimmedCat,
+                  price: numericPrice,
+                  status: formData.status,
+                }
+              : item
+          )
+        );
+      }
+    }
+
+    if (isAddingNew && keepAdding) {
+      setFormData((prev) => ({
+        ...prev,
+        product_id: '',
+        name: '',
+        price: '',
+        status: 'active',
+      }));
+    } else {
+      setModalOpen(false);
+    }
+
+    beginMutation?.();
     setSaving(true);
     try {
       const res = await api.saveProduct({
@@ -156,25 +209,17 @@ export default function ProductsPage({
         status: formData.status,
       });
 
+      endMutation?.();
       if (res && res.success) {
         showToast(res.message || 'บันทึกข้อมูลสินค้าเรียบร้อยแล้ว');
-        await onRefresh();
-
-        if (isAddingNew && keepAdding) {
-          setFormData((prev) => ({
-            ...prev,
-            product_id: '',
-            name: '',
-            price: '',
-            status: 'active',
-          }));
-        } else {
-          setModalOpen(false);
-        }
+        await onRefresh(res.initData);
       } else {
+        if (setProducts) setProducts(prevSnapshot);
         showToast(res?.message || 'ไม่สามารถบันทึกสินค้าได้', 'error');
       }
     } catch (err) {
+      endMutation?.();
+      if (setProducts) setProducts(prevSnapshot);
       if (err?.code !== 'UNAUTHORIZED') {
         showToast(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ', 'error');
       }
@@ -185,6 +230,20 @@ export default function ProductsPage({
 
   const handleToggleStatus = async (product) => {
     const nextStatus = product.status === 'active' ? 'inactive' : 'active';
+    const prevSnapshot = products;
+
+    // Optimistic UI: สลับป้ายเปิด/ปิดบนหน้าจอทันที 0ms
+    if (setProducts) {
+      setProducts((prev) =>
+        prev.map((item) =>
+          item.product_id === product.product_id
+            ? { ...item, status: nextStatus }
+            : item
+        )
+      );
+    }
+
+    beginMutation?.();
     setTogglingId(product.product_id);
     try {
       const res = await api.saveProduct({
@@ -194,17 +253,21 @@ export default function ProductsPage({
         price: product.price,
         status: nextStatus,
       });
+      endMutation?.();
       if (res && res.success) {
         showToast(
           nextStatus === 'active'
             ? `เปิดใช้งาน "${product.name}" เรียบร้อยแล้ว`
             : `ปิดใช้งาน "${product.name}" เรียบร้อยแล้ว (ซ่อนจากหน้าขาย POS)`
         );
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
+        if (setProducts) setProducts(prevSnapshot);
         showToast(res?.message || 'เปลี่ยนสถานะไม่สำเร็จ', 'error');
       }
     } catch (err) {
+      endMutation?.();
+      if (setProducts) setProducts(prevSnapshot);
       if (err?.code !== 'UNAUTHORIZED') {
         showToast(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ', 'error');
       }

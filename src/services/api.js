@@ -78,7 +78,8 @@ export async function callApi(action, payload = {}) {
 
 export const api = {
   login: (username, password) => callApi('login', { username, password }),
-  getInitData: () => callApi('get_init_data'),
+  getInitData: (forceSchemaCheck = false) =>
+    callApi('get_init_data', { forceSchemaCheck }),
   saveProduct: (product) => callApi('save_product', product),
   addStockIn: (data) => callApi('add_stock_in', data),
   verifyStockIn: (data) => callApi('verify_stock_in', data),

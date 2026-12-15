@@ -93,10 +93,10 @@ export default function StockOutPage({
         showToast(res.message || 'บันทึกการตัดสต็อกเรียบร้อยแล้ว');
         setQty('');
         setNote('');
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
         showToast(res?.message || 'ไม่สามารถตัดสต็อกได้', 'error');
-        await onRefresh();
+        await onRefresh(res?.initData);
       }
     } catch (err) {
       if (err?.code !== 'UNAUTHORIZED') {

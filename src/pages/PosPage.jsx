@@ -158,10 +158,10 @@ export default function PosPage({
       if (res && res.success) {
         showToast(res.message || 'บันทึกการขายและตัดสต็อกเรียบร้อยแล้ว');
         clearCart();
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
         showToast(res?.message || 'ไม่สามารถบันทึกการขายได้', 'error');
-        await onRefresh();
+        await onRefresh(res?.initData);
       }
     } catch (err) {
       if (err?.code !== 'UNAUTHORIZED') {

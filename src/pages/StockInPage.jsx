@@ -63,7 +63,7 @@ export default function StockInPage({
         showToast(res.message || 'บันทึกรับเข้าสต็อคสำเร็จ');
         setQty('');
         setNote('');
-        await onRefresh();
+        await onRefresh(res.initData);
       } else {
         showToast(res?.message || 'บันทึกรับเข้าสต็อคไม่สำเร็จ', 'error');
       }

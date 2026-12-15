@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { CheckCircle2, AlertTriangle, X } from 'lucide-react';
 import {
   api,
@@ -50,6 +50,9 @@ export default function App() {
   const [loadingInit, setLoadingInit] = useState(false);
   const [initError, setInitError] = useState('');
 
+  // นับจำนวนคำสั่งบันทึกที่กำลังทำงานแบบ Optimistic เพื่อไม่ให้ผลลัพธ์เก่าทับคลิกใหม่เมื่อกดรัวๆ
+  const inFlightMutationsRef = useRef(0);
+
   // ระบบแจ้งเตือน Toast มุมขวาล่าง
   const [toast, setToast] = useState(null);
 
@@ -59,7 +62,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 4000);
+    const timer = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -70,7 +73,6 @@ export default function App() {
     });
   }, []);
 
-  // ป้องกันกรณีเปิดค้างอยู่ในเมนูที่ Role ปัจจุบันไม่มีสิทธิ์เข้าถึง
   useEffect(() => {
     if (user && !canAccessMenu(user.role, activeMenu)) {
       setActiveMenu(getDefaultMenuForRole(user.role));
@@ -86,44 +88,78 @@ export default function App() {
     [user]
   );
 
-  const fetchInitData = useCallback(async (silent = false) => {
-    if (!silent) setLoadingInit(true);
-    setInitError('');
-    try {
-      const res = await api.getInitData();
-      if (res && res.success) {
-        setProducts(Array.isArray(res.products) ? res.products : []);
-        setPendingStockIn(
-          Array.isArray(res.pendingStockIn) ? res.pendingStockIn : []
-        );
-        setRecentStockIn(
-          Array.isArray(res.recentStockIn) ? res.recentStockIn : []
-        );
-        setRecentStockOut(
-          Array.isArray(res.recentStockOut) ? res.recentStockOut : []
-        );
-        setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
-        if (res.summary) {
-          setSummary(res.summary);
-        }
-      } else {
-        setInitError(res?.message || 'ไม่สามารถดึงข้อมูลเริ่มต้นได้');
-      }
-    } catch (err) {
-      if (err?.code !== 'UNAUTHORIZED') {
-        setInitError(
-          err?.message ||
-            'เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบการ Deploy'
-        );
-      }
-    } finally {
-      setLoadingInit(false);
+  const applyInitPayload = useCallback((res) => {
+    if (!res || !res.success) return;
+    setProducts(Array.isArray(res.products) ? res.products : []);
+    setPendingStockIn(
+      Array.isArray(res.pendingStockIn) ? res.pendingStockIn : []
+    );
+    setRecentStockIn(
+      Array.isArray(res.recentStockIn) ? res.recentStockIn : []
+    );
+    setRecentStockOut(
+      Array.isArray(res.recentStockOut) ? res.recentStockOut : []
+    );
+    setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
+    if (res.summary) {
+      setSummary(res.summary);
     }
+  }, []);
+
+  const fetchInitData = useCallback(
+    async (silent = false, forceSchemaCheck = false) => {
+      if (!silent) setLoadingInit(true);
+      setInitError('');
+      try {
+        const res = await api.getInitData(forceSchemaCheck);
+        if (res && res.success) {
+          applyInitPayload(res);
+        } else {
+          setInitError(res?.message || 'ไม่สามารถดึงข้อมูลเริ่มต้นได้');
+        }
+      } catch (err) {
+        if (err?.code !== 'UNAUTHORIZED') {
+          setInitError(
+            err?.message ||
+              'เชื่อมต่อ Google Apps Script ไม่สำเร็จ กรุณาตรวจสอบการ Deploy'
+          );
+        }
+      } finally {
+        setLoadingInit(false);
+      }
+    },
+    [applyInitPayload]
+  );
+
+  /**
+   * อัปเดตข้อมูลหลักทันทีจาก initData ที่แนบมากับผลลัพธ์การบันทึก (ไม่ต้องยิง API รอบที่ 2!)
+   * แต่ถ้า Apps Script เป็นเวอร์ชันเก่าที่ไม่ได้แนบ initData มาด้วย จะ fallback ไปดึงให้ตามปกติ
+   */
+  const syncAfterMutation = useCallback(
+    async (piggybackedInitData) => {
+      if (inFlightMutationsRef.current > 0) {
+        return;
+      }
+      if (piggybackedInitData && piggybackedInitData.success) {
+        applyInitPayload(piggybackedInitData);
+      } else {
+        await fetchInitData(true, false);
+      }
+    },
+    [applyInitPayload, fetchInitData]
+  );
+
+  const beginMutation = useCallback(() => {
+    inFlightMutationsRef.current += 1;
+  }, []);
+
+  const endMutation = useCallback(() => {
+    inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
   }, []);
 
   useEffect(() => {
     if (user) {
-      fetchInitData();
+      fetchInitData(false, false);
     }
   }, [user, fetchInitData]);
 
@@ -167,7 +203,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-800">
-      {/* แถบเมนูด้านข้างตามสิทธิ์ Role */}
       <Sidebar
         userRole={userRole}
         activeMenu={safeMenuId}
@@ -178,18 +213,16 @@ export default function App() {
         pendingVerifyCount={pendingStockIn.length}
       />
 
-      {/* พื้นที่ฝั่งขวาทั้งหมด */}
       <div className="flex-1 flex flex-col min-w-0">
         <TopHeader
           title={currentMenuObj.label}
           user={user}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onLogout={handleLogout}
-          onRefresh={() => fetchInitData(false)}
+          onRefresh={() => fetchInitData(false, true)}
           isRefreshing={loadingInit}
         />
 
-        {/* แถบ Toast แจ้งเตือน */}
         {toast && (
           <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full px-4 sm:px-0">
             <div
@@ -216,13 +249,12 @@ export default function App() {
           </div>
         )}
 
-        {/* แจ้งเตือนกรณีโหลดข้อมูลหลักไม่สำเร็จ */}
         {initError && (
           <div className="mx-4 sm:mx-6 mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex flex-wrap items-center justify-between gap-3">
             <span>⚠️ {initError}</span>
             <button
               type="button"
-              onClick={() => fetchInitData(false)}
+              onClick={() => fetchInitData(false, true)}
               className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition"
             >
               ลองเชื่อมต่อใหม่
@@ -230,7 +262,6 @@ export default function App() {
           </div>
         )}
 
-        {/* พื้นที่แสดงเนื้อหาตามเมนูที่เลือก (ไม่ใช้ BrowserRouter) */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
           {safeMenuId === 'home' && (
             <DashboardPage
@@ -246,8 +277,11 @@ export default function App() {
           {safeMenuId === 'products' && (
             <ProductsPage
               products={products}
+              setProducts={setProducts}
+              beginMutation={beginMutation}
+              endMutation={endMutation}
               loading={loadingInit}
-              onRefresh={() => fetchInitData(true)}
+              onRefresh={syncAfterMutation}
               showToast={showToast}
             />
           )}
@@ -257,7 +291,7 @@ export default function App() {
               products={products}
               recentStockIn={recentStockIn}
               loading={loadingInit}
-              onRefresh={() => fetchInitData(true)}
+              onRefresh={syncAfterMutation}
               onNavigate={
                 canAccessMenu(userRole, 'verify-stock') ? handleNavigate : null
               }
@@ -268,9 +302,13 @@ export default function App() {
           {safeMenuId === 'verify-stock' && (
             <VerifyStockPage
               pendingStockIn={pendingStockIn}
+              setPendingStockIn={setPendingStockIn}
+              setProducts={setProducts}
+              beginMutation={beginMutation}
+              endMutation={endMutation}
               recentStockIn={recentStockIn}
               loading={loadingInit}
-              onRefresh={() => fetchInitData(true)}
+              onRefresh={syncAfterMutation}
               showToast={showToast}
             />
           )}
@@ -279,7 +317,7 @@ export default function App() {
             <PosPage
               products={products}
               loading={loadingInit}
-              onRefresh={() => fetchInitData(true)}
+              onRefresh={syncAfterMutation}
               showToast={showToast}
             />
           )}
@@ -299,7 +337,7 @@ export default function App() {
               products={products}
               recentStockOut={recentStockOut}
               loading={loadingInit}
-              onRefresh={() => fetchInitData(true)}
+              onRefresh={syncAfterMutation}
               showToast={showToast}
             />
           )}
