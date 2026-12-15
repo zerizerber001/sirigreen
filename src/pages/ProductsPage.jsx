@@ -7,8 +7,13 @@ import {
   X,
   Loader2,
   Tag,
+  Package,
+  CheckCircle2,
+  EyeOff,
 } from 'lucide-react';
 import { api } from '../services/api';
+
+const SUGGESTED_TYPES = ['พร้อมทาน', 'สลัด', 'ผัก/ผลไม้สด', 'เครื่องดื่ม'];
 
 export default function ProductsPage({
   products,
@@ -22,22 +27,54 @@ export default function ProductsPage({
 
   // สถานะ Modal เพิ่ม/แก้ไขสินค้า
   const [modalOpen, setModalOpen] = useState(false);
+  const [keepAdding, setKeepAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState(null);
   const [formData, setFormData] = useState({
     product_id: '',
     name: '',
-    category: '',
+    category: 'พร้อมทาน',
     price: '',
     status: 'active',
   });
 
+  // รวมประเภทสินค้าที่มีในระบบ + ประเภทแนะนำ
   const categories = useMemo(() => {
     const set = new Set();
     products.forEach((p) => {
       if (p.category) set.add(p.category);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [products]);
+
+  const quickTypeOptions = useMemo(() => {
+    const set = new Set([...SUGGESTED_TYPES, ...categories]);
+    return Array.from(set);
+  }, [categories]);
+
+  // คำนวณรหัสสินค้าถัดไปเพื่อแสดงตัวอย่างในฟอร์มเพิ่มสินค้าใหม่
+  const previewNextId = useMemo(() => {
+    let maxNum = 0;
+    products.forEach((p) => {
+      const match = String(p.product_id || '')
+        .trim()
+        .match(/^P(\d+)$/i);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (num > maxNum) maxNum = num;
+      }
+    });
+    return `P${String(maxNum + 1).padStart(3, '0')}`;
+  }, [products]);
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let inactive = 0;
+    products.forEach((p) => {
+      if (p.status === 'active') active += 1;
+      else inactive += 1;
+    });
+    return { total: products.length, active, inactive };
   }, [products]);
 
   const filteredProducts = useMemo(() => {
@@ -60,7 +97,7 @@ export default function ProductsPage({
     setFormData({
       product_id: '',
       name: '',
-      category: '',
+      category: categories[0] || 'พร้อมทาน',
       price: '',
       status: 'active',
     });
@@ -71,7 +108,7 @@ export default function ProductsPage({
     setFormData({
       product_id: product.product_id,
       name: product.name,
-      category: product.category || '',
+      category: product.category || 'พร้อมทาน',
       price: String(product.price ?? 0),
       status: product.status || 'active',
     });
@@ -81,7 +118,7 @@ export default function ProductsPage({
   const handleSave = async (e) => {
     e.preventDefault();
     const trimmedName = formData.name.trim();
-    const trimmedCat = formData.category.trim() || 'ทั่วไป';
+    const trimmedCat = formData.category.trim() || 'พร้อมทาน';
     const numericPrice = Number(formData.price);
 
     if (!trimmedName) {
@@ -92,6 +129,22 @@ export default function ProductsPage({
       showToast('กรุณากรอกราคาสินค้าที่ถูกต้อง (ตั้งแต่ 0 ขึ้นไป)', 'error');
       return;
     }
+
+    // ตรวจสอบชื่อสินค้าซ้ำกับรายการอื่น
+    const duplicate = products.find(
+      (p) =>
+        p.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
+        p.product_id !== formData.product_id
+    );
+    if (duplicate) {
+      showToast(
+        `มีสินค้าชื่อ "${trimmedName}" อยู่ในระบบแล้ว (รหัส ${duplicate.product_id})`,
+        'error'
+      );
+      return;
+    }
+
+    const isAddingNew = !formData.product_id;
 
     setSaving(true);
     try {
@@ -105,8 +158,19 @@ export default function ProductsPage({
 
       if (res && res.success) {
         showToast(res.message || 'บันทึกข้อมูลสินค้าเรียบร้อยแล้ว');
-        setModalOpen(false);
         await onRefresh();
+
+        if (isAddingNew && keepAdding) {
+          setFormData((prev) => ({
+            ...prev,
+            product_id: '',
+            name: '',
+            price: '',
+            status: 'active',
+          }));
+        } else {
+          setModalOpen(false);
+        }
       } else {
         showToast(res?.message || 'ไม่สามารถบันทึกสินค้าได้', 'error');
       }
@@ -132,7 +196,9 @@ export default function ProductsPage({
       });
       if (res && res.success) {
         showToast(
-          `เปลี่ยนสถานะ "${product.name}" เป็น ${nextStatus} เรียบร้อยแล้ว`
+          nextStatus === 'active'
+            ? `เปิดใช้งาน "${product.name}" เรียบร้อยแล้ว`
+            : `ปิดใช้งาน "${product.name}" เรียบร้อยแล้ว (ซ่อนจากหน้าขาย POS)`
         );
         await onRefresh();
       } else {
@@ -149,6 +215,81 @@ export default function ProductsPage({
 
   return (
     <div className="space-y-5">
+      {/* การ์ดสรุปและปุ่มกดกรองสถานะสินค้า */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <button
+          type="button"
+          onClick={() => setSelectedStatus('ALL')}
+          className={`text-left p-4 rounded-2xl border transition flex items-center justify-between ${
+            selectedStatus === 'ALL'
+              ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/15'
+              : 'bg-white border-slate-200/80 hover:border-emerald-200'
+          }`}
+        >
+          <div>
+            <div className="text-xs font-medium text-slate-500">
+              รายการสินค้าทั้งหมด
+            </div>
+            <div className="text-2xl font-bold text-slate-800 mt-1">
+              {counts.total.toLocaleString('th-TH')} รายการ
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center">
+            <Package className="w-5 h-5" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setSelectedStatus((prev) => (prev === 'active' ? 'ALL' : 'active'))
+          }
+          className={`text-left p-4 rounded-2xl border transition flex items-center justify-between ${
+            selectedStatus === 'active'
+              ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/15'
+              : 'bg-white border-slate-200/80 hover:border-emerald-200'
+          }`}
+        >
+          <div>
+            <div className="text-xs font-medium text-slate-500">
+              เปิดใช้งาน (active)
+            </div>
+            <div className="text-2xl font-bold text-emerald-700 mt-1">
+              {counts.active.toLocaleString('th-TH')} รายการ
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setSelectedStatus((prev) =>
+              prev === 'inactive' ? 'ALL' : 'inactive'
+            )
+          }
+          className={`text-left p-4 rounded-2xl border transition flex items-center justify-between ${
+            selectedStatus === 'inactive'
+              ? 'bg-slate-100 border-slate-400 ring-2 ring-slate-500/15'
+              : 'bg-white border-slate-200/80 hover:border-slate-300'
+          }`}
+        >
+          <div>
+            <div className="text-xs font-medium text-slate-500">
+              ปิดใช้งานชั่วคราว (inactive)
+            </div>
+            <div className="text-2xl font-bold text-slate-600 mt-1">
+              {counts.inactive.toLocaleString('th-TH')} รายการ
+            </div>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center">
+            <EyeOff className="w-5 h-5" />
+          </div>
+        </button>
+      </div>
+
       {/* แถบค้นหา ตัวกรอง และปุ่มเพิ่มสินค้า */}
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
         <div className="flex flex-col sm:flex-row gap-3 flex-1">
@@ -158,7 +299,7 @@ export default function ProductsPage({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="ค้นหารหัสสินค้า หรือชื่อสินค้า..."
+              placeholder="ค้นหารหัส (เช่น P001) หรือชื่อสินค้า (เช่น แซนวิส, ยำทูน่า)..."
               className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
             />
           </div>
@@ -168,7 +309,7 @@ export default function ProductsPage({
             onChange={(e) => setSelectedCategory(e.target.value)}
             className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
-            <option value="ALL">ทุกหมวดหมู่</option>
+            <option value="ALL">ทุกประเภท (type)</option>
             {categories.map((cat) => (
               <option key={cat} value={cat}>
                 {cat}
@@ -182,8 +323,8 @@ export default function ProductsPage({
             className="px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value="ALL">ทุกสถานะ</option>
-            <option value="active">เปิดขาย (active)</option>
-            <option value="inactive">ปิดการขาย (inactive)</option>
+            <option value="active">เปิดใช้งาน (active)</option>
+            <option value="inactive">ปิดใช้งาน (inactive)</option>
           </select>
         </div>
 
@@ -203,12 +344,18 @@ export default function ProductsPage({
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200/70">
               <tr>
-                <th className="px-5 py-3.5 font-semibold">รหัสสินค้า</th>
-                <th className="px-5 py-3.5 font-semibold">ชื่อสินค้า</th>
-                <th className="px-5 py-3.5 font-semibold">หมวดหมู่</th>
-                <th className="px-5 py-3.5 font-semibold text-right">ราคาขาย</th>
-                <th className="px-5 py-3.5 font-semibold text-right">สต็อกคงเหลือ</th>
-                <th className="px-5 py-3.5 font-semibold text-center">สถานะ</th>
+                <th className="px-5 py-3.5 font-semibold">รหัส (ID)</th>
+                <th className="px-5 py-3.5 font-semibold">ชื่อสินค้า (name)</th>
+                <th className="px-5 py-3.5 font-semibold">ประเภท (type)</th>
+                <th className="px-5 py-3.5 font-semibold text-right">
+                  ราคาขาย (price)
+                </th>
+                <th className="px-5 py-3.5 font-semibold text-right">
+                  สต็อกคงเหลือ
+                </th>
+                <th className="px-5 py-3.5 font-semibold text-center">
+                  สถานะ (status)
+                </th>
                 <th className="px-5 py-3.5 font-semibold text-right">จัดการ</th>
               </tr>
             </thead>
@@ -231,21 +378,40 @@ export default function ProductsPage({
                   const isToggling = togglingId === p.product_id;
 
                   return (
-                    <tr key={p.product_id} className="hover:bg-slate-50/80">
+                    <tr
+                      key={p.product_id}
+                      className={`transition ${
+                        isActive
+                          ? 'hover:bg-slate-50/80'
+                          : 'bg-slate-50/70 text-slate-400 hover:bg-slate-100/70'
+                      }`}
+                    >
                       <td className="px-5 py-3.5 font-mono text-xs font-semibold text-slate-600 whitespace-nowrap">
                         {p.product_id}
                       </td>
-                      <td className="px-5 py-3.5 font-medium text-slate-800">
+                      <td
+                        className={`px-5 py-3.5 font-medium ${
+                          isActive ? 'text-slate-800' : 'text-slate-500 line-through'
+                        }`}
+                      >
                         {p.name}
                       </td>
-                      <td className="px-5 py-3.5">
+                      <td className="px-5 py-3.5 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
                           <Tag className="w-3 h-3 text-slate-400" />
                           {p.category}
                         </span>
                       </td>
-                      <td className="px-5 py-3.5 text-right font-semibold text-emerald-700 whitespace-nowrap">
-                        ฿{Number(p.price).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                      <td
+                        className={`px-5 py-3.5 text-right font-semibold whitespace-nowrap ${
+                          isActive ? 'text-emerald-700' : 'text-slate-500'
+                        }`}
+                      >
+                        ฿
+                        {Number(p.price).toLocaleString('th-TH', {
+                          minimumFractionDigits: 0,
+                          maximumFractionDigits: 2,
+                        })}
                       </td>
                       <td className="px-5 py-3.5 text-right font-semibold text-slate-700 whitespace-nowrap">
                         {Number(p.stock).toLocaleString('th-TH')} ชิ้น
@@ -254,11 +420,11 @@ export default function ProductsPage({
                         <span
                           className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
                             isActive
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-slate-200 text-slate-600'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-slate-200 text-slate-600 border border-slate-300'
                           }`}
                         >
-                          {isActive ? 'active' : 'inactive'}
+                          {isActive ? 'เปิดใช้งาน (active)' : 'ปิดใช้งาน (inactive)'}
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right whitespace-nowrap">
@@ -266,7 +432,7 @@ export default function ProductsPage({
                           <button
                             type="button"
                             onClick={() => openEditModal(p)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-xs font-medium transition"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-xs font-medium transition"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>แก้ไข</span>
@@ -276,7 +442,7 @@ export default function ProductsPage({
                             type="button"
                             disabled={isToggling}
                             onClick={() => handleToggleStatus(p)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition disabled:opacity-50 ${
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition disabled:opacity-50 ${
                               isActive
                                 ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
                                 : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
@@ -287,7 +453,7 @@ export default function ProductsPage({
                             ) : (
                               <Power className="w-3.5 h-3.5" />
                             )}
-                            <span>{isActive ? 'ปิดขาย' : 'เปิดขาย'}</span>
+                            <span>{isActive ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</span>
                           </button>
                         </div>
                       </td>
@@ -307,7 +473,7 @@ export default function ProductsPage({
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="font-bold text-slate-800 text-base">
                 {formData.product_id
-                  ? `แก้ไขสินค้า (${formData.product_id})`
+                  ? `แก้ไขข้อมูลสินค้า (${formData.product_id})`
                   : 'เพิ่มรายการสินค้าใหม่'}
               </h3>
               <button
@@ -320,31 +486,42 @@ export default function ProductsPage({
             </div>
 
             <form onSubmit={handleSave} className="p-6 space-y-4">
-              {!formData.product_id && (
-                <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5">
-                  ระบบจะสร้างรหัสสินค้าอัตโนมัติ (เช่น P001, P002) เมื่อกดบันทึก
+              {!formData.product_id ? (
+                <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between">
+                  <span>รหัสสินค้าที่จะสร้างอัตโนมัติ:</span>
+                  <span className="font-mono font-bold text-sm text-emerald-700">
+                    {previewNextId}
+                  </span>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between">
+                  <span>รหัสสินค้า (ใช้อ้างอิงสต็อคและยอดขาย):</span>
+                  <span className="font-mono font-bold text-sm text-slate-800">
+                    {formData.product_id}
+                  </span>
                 </div>
               )}
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">
-                  ชื่อสินค้า <span className="text-red-500">*</span>
+                  ชื่อสินค้า (name) <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
                   required
+                  autoFocus
                   value={formData.name}
                   onChange={(e) =>
                     setFormData((prev) => ({ ...prev, name: e.target.value }))
                   }
-                  placeholder="เช่น ต้นมอนสเตอร่า, ปุ๋ยอินทรีย์อัดเม็ด"
+                  placeholder="เช่น แซนวิส เล็ก, สลัดแร็ป เล็ก, ยำทูน่า"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">
-                  หมวดหมู่
+                  ประเภทสินค้า (type)
                 </label>
                 <input
                   type="text"
@@ -356,14 +533,34 @@ export default function ProductsPage({
                       category: e.target.value,
                     }))
                   }
-                  placeholder="เลือกหรือพิมพ์หมวดหมู่ใหม่ (เช่น ไม้ประดับ, อุปกรณ์สวน)"
+                  placeholder="เช่น พร้อมทาน, สลัด, ผัก/ผลไม้สด"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <datalist id="product-category-list">
-                  {categories.map((cat) => (
+                  {quickTypeOptions.map((cat) => (
                     <option key={cat} value={cat} />
                   ))}
                 </datalist>
+
+                {/* ปุ่มลัดเลือกประเภทสินค้า */}
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {quickTypeOptions.slice(0, 6).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() =>
+                        setFormData((prev) => ({ ...prev, category: cat }))
+                      }
+                      className={`px-2.5 py-1 rounded-full text-xs font-medium transition ${
+                        formData.category === cat
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -380,14 +577,14 @@ export default function ProductsPage({
                     onChange={(e) =>
                       setFormData((prev) => ({ ...prev, price: e.target.value }))
                     }
-                    placeholder="0"
+                    placeholder="เช่น 35, 50, 65"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">
-                    สถานะสินค้า
+                    สถานะ (status)
                   </label>
                   <select
                     value={formData.status}
@@ -399,11 +596,23 @@ export default function ProductsPage({
                     }
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
-                    <option value="active">เปิดขาย (active)</option>
-                    <option value="inactive">ปิดขาย (inactive)</option>
+                    <option value="active">เปิดใช้งาน (active)</option>
+                    <option value="inactive">ปิดใช้งาน (inactive)</option>
                   </select>
                 </div>
               </div>
+
+              {!formData.product_id && (
+                <label className="flex items-center gap-2 text-xs text-slate-600 pt-1 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={keepAdding}
+                    onChange={(e) => setKeepAdding(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>เปิดหน้าต่างนี้ค้างไว้เพื่อเพิ่มรายการถัดไปต่อ</span>
+                </label>
+              )}
 
               <div className="pt-2 flex items-center justify-end gap-2.5">
                 <button

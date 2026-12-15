@@ -50,7 +50,10 @@
 
 | A | B | C | D | E | F | G | H | I |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `product_id` | `name` | `category` | `price` | `status` | `total_in` | `total_sold` | `stock` | `total_out` |
+| `product_id` | `name` | `type` | `price` | `status` | `total_in` | `total_sold` | `stock` | `total_out` |
+| `P001` | แซนวิส เล็ก | พร้อมทาน | 35 | `active` | *(สูตร)* | *(สูตร)* | *(สูตร)* | *(สูตร)* |
+| `P002` | แซนวิส อโวคาโด | พร้อมทาน | 45 | `active` | | | | |
+| `P003` | สลัดแร็ป เล็ก | พร้อมทาน | 50 | `active` | | | | |
 
 - **คอลัมน์ `F`–`I` (สูตรคำนวณในแถวที่ 2 ซึ่ง `Code.gs` ตั้งค่าให้อัตโนมัติ):**
   - ช่อง **`F2`** (`total_in` ยอดรับเข้าที่ `verified` แล้ว):

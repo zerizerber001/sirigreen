@@ -4,7 +4,7 @@
  * ============================================================================
  * โครงสร้างฐานข้อมูล Google Sheets (5 แท็บ):
  * 1. users     : username | password_hash | name | role (admin / sale / pack) | status
- * 2. products  : product_id | name | category | price | status | total_in | total_sold | stock | total_out
+ * 2. products  : product_id | name | type | price | status | total_in | total_sold | stock | total_out
  * 3. stock_in  : date | time | product_id | qty | note | recorded_by | status | original_qty | verified_by | verified_at | verify_note | record_id
  * 4. sales     : date | time | product_id | qty | unit_price | total_price | seller
  * 5. stock_out : date | time | product_id | qty | reason | note | recorded_by
@@ -43,6 +43,18 @@ const STOCK_OUT_HEADERS = [
   'reason',
   'note',
   'recorded_by',
+];
+
+const PRODUCT_HEADERS = [
+  'product_id',
+  'name',
+  'type',
+  'price',
+  'status',
+  'total_in',
+  'total_sold',
+  'stock',
+  'total_out',
 ];
 
 const VERIFIED_TOTAL_IN_FORMULA =
@@ -235,6 +247,7 @@ function handleGetInitData_() {
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ensureStockOutSheet_(ss);
 
+  ensureProductsSchema_(productsSheet);
   ensureStockInSchema_(stockInSheet);
   ensureProductFormulas_(productsSheet);
 
@@ -454,6 +467,7 @@ function handleSaveProduct_(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureStockOutSheet_(ss);
   const sheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
+  ensureProductsSchema_(sheet);
   const lastRow = sheet.getLastRow();
 
   // กรณีแก้ไขสินค้าเดิม
@@ -529,6 +543,7 @@ function handleAddStockIn_(payload, authUser) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureStockOutSheet_(ss);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
+  ensureProductsSchema_(productsSheet);
   const productRows = getDataRows_(productsSheet, 5);
   const foundProduct = productRows.find(
     (r) => String(r[0] || '').trim() === productId
@@ -539,6 +554,7 @@ function handleAddStockIn_(payload, authUser) {
   }
 
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
+  ensureProductsSchema_(productsSheet);
   ensureStockInSchema_(stockInSheet);
   ensureProductFormulas_(productsSheet);
 
@@ -729,6 +745,7 @@ function handleAddStockOut_(payload, authUser) {
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ensureStockOutSheet_(ss);
 
+  ensureProductsSchema_(productsSheet);
   ensureStockInSchema_(stockInSheet);
   ensureProductFormulas_(productsSheet);
 
@@ -796,6 +813,7 @@ function handleSaveSale_(payload, authUser) {
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ensureStockOutSheet_(ss);
 
+  ensureProductsSchema_(productsSheet);
   ensureStockInSchema_(stockInSheet);
 
   const stockMap = computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet);
@@ -902,6 +920,7 @@ function handleGetSalesReport_(payload) {
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
+  ensureProductsSchema_(productsSheet);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
   const productMap = {};
@@ -1164,6 +1183,99 @@ function getDataRows_(sheet, numCols) {
   return sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
 }
 
+/**
+ * ตรวจสอบโครงสร้างแท็บ products อัตโนมัติ:
+ * 1. หากผู้ใช้ก๊อปวางตาราง 4 คอลัมน์ (name | type | price | status) ใน A:D โดยยังไม่มี product_id
+ *    ระบบจะขยับข้อมูลไป B:E และสร้างรหัส P001, P002, ... ในคอลัมน์ A ให้อัตโนมัติทันทีโดยไม่กระทบคอลัมน์สูตร F:I
+ * 2. หากมีแถวสินค้าที่พิมพ์เพิ่มเองในชีตแต่เว้นช่อง product_id (คอลัมน์ A) ว่างไว้ ระบบจะรันรหัส P00X เติมให้อัตโนมัติ
+ */
+function ensureProductsSchema_(productsSheet) {
+  const lastRow = productsSheet.getLastRow();
+  if (lastRow < 1) {
+    productsSheet
+      .getRange(1, 1, 1, PRODUCT_HEADERS.length)
+      .setValues([PRODUCT_HEADERS])
+      .setFontWeight('bold');
+    return;
+  }
+
+  const headerRow = productsSheet.getRange(1, 1, 1, 5).getValues()[0];
+  const h0 = String(headerRow[0] || '').trim().toLowerCase();
+  const h1 = String(headerRow[1] || '').trim().toLowerCase();
+
+  // กรณีที่ 1: วางหัวตารางแบบไม่มี product_id (A1 = name, B1 = type หรือ category)
+  if (h0 === 'name' && (h1 === 'type' || h1 === 'category')) {
+    const convertedRows = [];
+    if (lastRow >= 2) {
+      const rawData = productsSheet.getRange(2, 1, lastRow - 1, 4).getValues();
+      let seq = 1;
+      for (let i = 0; i < rawData.length; i++) {
+        const pName = String(rawData[i][0] || '').trim();
+        if (!pName) {
+          convertedRows.push(['', '', '', '', '']);
+          continue;
+        }
+        const pType = String(rawData[i][1] || 'ทั่วไป').trim() || 'ทั่วไป';
+        const pPrice = Number(rawData[i][2]) || 0;
+        const pStatus =
+          String(rawData[i][3] || 'active').trim().toLowerCase() === 'inactive'
+            ? 'inactive'
+            : 'active';
+        const genId = 'P' + Utilities.formatString('%03d', seq++);
+        convertedRows.push([genId, pName, pType, pPrice, pStatus]);
+      }
+    }
+
+    productsSheet
+      .getRange(1, 1, 1, PRODUCT_HEADERS.length)
+      .setValues([PRODUCT_HEADERS])
+      .setFontWeight('bold');
+
+    if (convertedRows.length > 0) {
+      productsSheet.getRange(2, 1, convertedRows.length, 5).setValues(convertedRows);
+    }
+    return;
+  }
+
+  // กรณีที่ 2: มีคอลัมน์ product_id/id แล้ว แต่บางแถวเว้นรหัสสินค้าว่างไว้
+  if (h0 === 'id') {
+    productsSheet.getRange(1, 1).setValue('product_id').setFontWeight('bold');
+  }
+
+  if (lastRow >= 2) {
+    const dataRange = productsSheet.getRange(2, 1, lastRow - 1, 5);
+    const rows = dataRange.getValues();
+    let maxNum = 0;
+
+    rows.forEach((r) => {
+      const idStr = String(r[0] || '').trim();
+      const match = idStr.match(/^P(\d+)$/i);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (num > maxNum) maxNum = num;
+      }
+    });
+
+    let changed = false;
+    for (let i = 0; i < rows.length; i++) {
+      const idStr = String(rows[i][0] || '').trim();
+      const nameStr = String(rows[i][1] || '').trim();
+      if (!idStr && nameStr) {
+        maxNum += 1;
+        rows[i][0] = 'P' + Utilities.formatString('%03d', maxNum);
+        if (!String(rows[i][4] || '').trim()) {
+          rows[i][4] = 'active';
+        }
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      dataRange.setValues(rows);
+    }
+  }
+}
+
 function ensureProductFormulas_(productsSheet) {
   const i1Header = String(productsSheet.getRange('I1').getValue() || '').trim();
   if (i1Header !== 'total_out') {
@@ -1238,17 +1350,7 @@ function setupSheets() {
     },
     {
       name: SHEETS.PRODUCTS,
-      headers: [
-        'product_id',
-        'name',
-        'category',
-        'price',
-        'status',
-        'total_in',
-        'total_sold',
-        'stock',
-        'total_out',
-      ],
+      headers: PRODUCT_HEADERS,
     },
     {
       name: SHEETS.STOCK_IN,
