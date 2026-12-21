@@ -497,29 +497,46 @@ function handleSaveProduct_(payload) {
 }
 
 function handleAddStockIn_(payload, authUser) {
-  const productId = String(payload.product_id || '').trim();
-  const qty = Number(payload.qty);
   const note = String(payload.note || '').trim();
+  const rawItems = Array.isArray(payload.items)
+    ? payload.items
+    : payload.product_id
+    ? [{ product_id: payload.product_id, qty: payload.qty }]
+    : [];
 
-  if (!productId) return { success: false, message: 'กรุณาเลือกสินค้าที่ต้องการรับเข้าสต็อค' };
-  if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
-    return { success: false, message: 'จำนวนรับเข้าต้องเป็นจำนวนเต็มบวก (มากกว่า 0)' };
+  if (rawItems.length === 0) {
+    return { success: false, message: 'กรุณาเลือกสินค้าที่ต้องการรับเข้าสต็อคอย่างน้อย 1 รายการ' };
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const prodAll = productsSheet.getDataRange().getValues();
-  let foundName = '';
+  const productMap = {};
 
   for (let i = 1; i < prodAll.length; i++) {
-    if (String(prodAll[i][0] || '').trim() === productId) {
-      foundName = String(prodAll[i][1] || productId);
-      break;
+    const pid = String(prodAll[i][0] || '').trim();
+    if (pid) {
+      productMap[pid] = String(prodAll[i][1] || pid).trim();
     }
   }
-  if (!foundName) {
-    return { success: false, message: 'ไม่พบรหัสสินค้า ' + productId + ' ในระบบ' };
+
+  // รวมจำนวนต่อรหัสสินค้าหากส่งซ้ำ และตรวจสอบความถูกต้องทุกรายการก่อนบันทึก
+  const aggregatedQty = {};
+  for (let i = 0; i < rawItems.length; i++) {
+    const pid = String(rawItems[i].product_id || '').trim();
+    const qty = Number(rawItems[i].qty);
+
+    if (!pid || !productMap[pid]) {
+      return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
+    }
+    if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
+      return {
+        success: false,
+        message: 'จำนวนรับเข้าของ "' + productMap[pid] + '" ต้องเป็นจำนวนเต็มบวก (มากกว่า 0)',
+      };
+    }
+    aggregatedQty[pid] = (aggregatedQty[pid] || 0) + qty;
   }
 
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
@@ -527,36 +544,41 @@ function handleAddStockIn_(payload, authUser) {
   const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
   const recordedBy = authUser.name || authUser.username;
-  const recordId = Utilities.getUuid();
 
-  const nextRow = stockInSheet.getLastRow() + 1;
-  stockInSheet
-    .getRange(nextRow, 1, 1, 12)
-    .setValues([
-      [
-        "'" + dateStr,
-        "'" + timeStr,
-        productId,
-        qty,
-        note,
-        recordedBy,
-        'pending',
-        qty,
-        '',
-        '',
-        '',
-        recordId,
-      ],
+  const pids = Object.keys(aggregatedQty);
+  const rowsToInsert = [];
+  let totalUnits = 0;
+
+  pids.forEach((pid) => {
+    const q = aggregatedQty[pid];
+    totalUnits += q;
+    rowsToInsert.push([
+      "'" + dateStr,
+      "'" + timeStr,
+      pid,
+      q,
+      note,
+      recordedBy,
+      'pending',
+      q,
+      '',
+      '',
+      '',
+      Utilities.getUuid(),
     ]);
+  });
+
+  const startRow = stockInSheet.getLastRow() + 1;
+  stockInSheet.getRange(startRow, 1, rowsToInsert.length, 12).setValues(rowsToInsert);
 
   return {
     success: true,
     message:
-      'บันทึกรับเข้า "' +
-      foundName +
-      '" จำนวน ' +
-      qty +
-      ' ชิ้น (สถานะรอผู้ขายตรวจสอบยืนยัน)',
+      'บันทึกรับเข้าสต็อค ' +
+      rowsToInsert.length +
+      ' รายการ (รวม ' +
+      totalUnits.toLocaleString('th-TH') +
+      ' ชิ้น) เรียบร้อยแล้ว รอผู้ขายตรวจสอบยืนยัน',
     initData: buildInitDataFromSheets_(ss),
   };
 }
@@ -664,14 +686,16 @@ function handleDeleteStockIn_(payload) {
 }
 
 function handleAddStockOut_(payload, authUser) {
-  const productId = String(payload.product_id || '').trim();
-  const qty = Number(payload.qty);
   const reason = String(payload.reason || '').trim();
   const note = String(payload.note || '').trim();
+  const rawItems = Array.isArray(payload.items)
+    ? payload.items
+    : payload.product_id
+    ? [{ product_id: payload.product_id, qty: payload.qty }]
+    : [];
 
-  if (!productId) return { success: false, message: 'กรุณาเลือกสินค้าที่ต้องการตัดสต็อก' };
-  if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
-    return { success: false, message: 'จำนวนที่ตัดสต็อกต้องเป็นจำนวนเต็มมากกว่า 0' };
+  if (rawItems.length === 0) {
+    return { success: false, message: 'กรุณาเลือกสินค้าที่ต้องการตัดสต็อกอย่างน้อย 1 รายการ' };
   }
   if (!reason) return { success: false, message: 'กรุณาเลือกสาเหตุการตัดสต็อก' };
   if (!note) return { success: false, message: 'กรุณาระบุรายละเอียด/หมายเหตุการตัดสต็อก' };
@@ -684,30 +708,51 @@ function handleAddStockOut_(payload, authUser) {
   const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
 
   const prodAll = productsSheet.getDataRange().getValues();
-  let foundName = '';
+  const productMap = {};
   for (let i = 1; i < prodAll.length; i++) {
-    if (String(prodAll[i][0] || '').trim() === productId) {
-      foundName = String(prodAll[i][1] || productId);
-      break;
+    const pid = String(prodAll[i][0] || '').trim();
+    if (pid) {
+      productMap[pid] = String(prodAll[i][1] || pid).trim();
     }
   }
-  if (!foundName) {
-    return { success: false, message: 'ไม่พบรหัสสินค้า ' + productId + ' ในระบบ' };
+
+  const aggregatedQty = {};
+  for (let i = 0; i < rawItems.length; i++) {
+    const pid = String(rawItems[i].product_id || '').trim();
+    const qty = Number(rawItems[i].qty);
+
+    if (!pid || !productMap[pid]) {
+      return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
+    }
+    if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
+      return {
+        success: false,
+        message: 'จำนวนที่ตัดของ "' + productMap[pid] + '" ต้องเป็นจำนวนเต็มมากกว่า 0',
+      };
+    }
+    aggregatedQty[pid] = (aggregatedQty[pid] || 0) + qty;
   }
 
   const stockMap = computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet);
-  const availableStock = stockMap[productId] || 0;
+  const pids = Object.keys(aggregatedQty);
 
-  if (qty > availableStock) {
-    return {
-      success: false,
-      message:
-        'ไม่สามารถตัดสต็อกเกินจำนวนคงเหลือได้ ("' +
-        foundName +
-        '" คงเหลือ ' +
-        availableStock +
-        ' ชิ้น)',
-    };
+  for (let i = 0; i < pids.length; i++) {
+    const pid = pids[i];
+    const reqQty = aggregatedQty[pid];
+    const availableStock = stockMap[pid] || 0;
+    if (reqQty > availableStock) {
+      return {
+        success: false,
+        message:
+          'ไม่สามารถตัดสต็อกเกินจำนวนคงเหลือได้ ("' +
+          productMap[pid] +
+          '" คงเหลือ ' +
+          availableStock +
+          ' ชิ้น แต่เลือกตัด ' +
+          reqQty +
+          ' ชิ้น)',
+      };
+    }
   }
 
   const now = new Date();
@@ -715,14 +760,26 @@ function handleAddStockOut_(payload, authUser) {
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
   const recordedBy = authUser.name || authUser.username;
 
-  const nextRow = stockOutSheet.getLastRow() + 1;
-  stockOutSheet
-    .getRange(nextRow, 1, 1, 7)
-    .setValues([["'" + dateStr, "'" + timeStr, productId, qty, reason, note, recordedBy]]);
+  const rowsToInsert = [];
+  let totalUnits = 0;
+
+  pids.forEach((pid) => {
+    const q = aggregatedQty[pid];
+    totalUnits += q;
+    rowsToInsert.push(["'" + dateStr, "'" + timeStr, pid, q, reason, note, recordedBy]);
+  });
+
+  const startRow = stockOutSheet.getLastRow() + 1;
+  stockOutSheet.getRange(startRow, 1, rowsToInsert.length, 7).setValues(rowsToInsert);
 
   return {
     success: true,
-    message: 'ตัดสต็อก "' + foundName + '" จำนวน ' + qty + ' ชิ้น เรียบร้อยแล้ว',
+    message:
+      'ตัดสต็อกสำเร็จ ' +
+      rowsToInsert.length +
+      ' รายการ (รวม ' +
+      totalUnits.toLocaleString('th-TH') +
+      ' ชิ้น)',
     initData: buildInitDataFromSheets_(ss),
   };
 }
