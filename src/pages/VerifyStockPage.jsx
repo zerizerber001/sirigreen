@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -19,6 +19,7 @@ export default function VerifyStockPage({
   setProducts,
   beginMutation,
   endMutation,
+  registerModalClose,
   recentStockIn,
   loading,
   onRefresh,
@@ -36,6 +37,18 @@ export default function VerifyStockPage({
   // Modal ยืนยันการลบรายการ
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!registerModalClose) return;
+    if (adjustItem) {
+      registerModalClose(() => setAdjustItem(null));
+    } else if (deleteTarget) {
+      registerModalClose(() => setDeleteTarget(null));
+    } else {
+      registerModalClose(null);
+    }
+    return () => registerModalClose(null);
+  }, [adjustItem, deleteTarget, registerModalClose]);
 
   const filteredPending = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();

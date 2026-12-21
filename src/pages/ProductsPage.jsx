@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Plus,
   Search,
@@ -20,6 +20,7 @@ export default function ProductsPage({
   setProducts,
   beginMutation,
   endMutation,
+  registerModalClose,
   loading,
   onRefresh,
   showToast,
@@ -30,6 +31,16 @@ export default function ProductsPage({
 
   // สถานะ Modal เพิ่ม/แก้ไขสินค้า
   const [modalOpen, setModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!registerModalClose) return;
+    if (modalOpen) {
+      registerModalClose(() => setModalOpen(false));
+    } else {
+      registerModalClose(null);
+    }
+    return () => registerModalClose(null);
+  }, [modalOpen, registerModalClose]);
   const [keepAdding, setKeepAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState(null);

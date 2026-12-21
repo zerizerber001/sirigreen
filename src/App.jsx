@@ -23,13 +23,21 @@ import StockBalancePage from './pages/StockBalancePage';
 import StockOutPage from './pages/StockOutPage';
 import SalesReportPage from './pages/SalesReportPage';
 
+function getInitialMenuFromHashOrRole(userObj) {
+  if (!userObj) return 'home';
+  const hashMenu = (window.location.hash || '').replace(/^#/, '').trim();
+  if (hashMenu && canAccessMenu(userObj.role, hashMenu)) {
+    return hashMenu;
+  }
+  return getDefaultMenuForRole(userObj.role);
+}
+
 export default function App() {
   const [user, setUser] = useState(() => getStoredSession()?.user || null);
   const [loginNotice, setLoginNotice] = useState('');
-  const [activeMenu, setActiveMenu] = useState(() => {
-    const initialUser = getStoredSession()?.user;
-    return initialUser ? getDefaultMenuForRole(initialUser.role) : 'home';
-  });
+  const [activeMenu, setActiveMenu] = useState(() =>
+    getInitialMenuFromHashOrRole(getStoredSession()?.user)
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // ข้อมูลหลักจาก Google Sheets
@@ -50,8 +58,29 @@ export default function App() {
   const [loadingInit, setLoadingInit] = useState(false);
   const [initError, setInitError] = useState('');
 
-  // นับจำนวนคำสั่งบันทึกที่กำลังทำงานแบบ Optimistic เพื่อไม่ให้ผลลัพธ์เก่าทับคลิกใหม่เมื่อกดรัวๆ
   const inFlightMutationsRef = useRef(0);
+
+  // Refs สำหรับจัดการปุ่มย้อนกลับ (Back Button) ของมือถือและเบราว์เซอร์ให้อยู่ในแอปเสมอ
+  const userRef = useRef(user);
+  const activeMenuRef = useRef(activeMenu);
+  const sidebarOpenRef = useRef(sidebarOpen);
+  const modalCloseHandlerRef = useRef(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    activeMenuRef.current = activeMenu;
+  }, [activeMenu]);
+
+  useEffect(() => {
+    sidebarOpenRef.current = sidebarOpen;
+  }, [sidebarOpen]);
+
+  const registerModalClose = useCallback((fn) => {
+    modalCloseHandlerRef.current = fn;
+  }, []);
 
   // ระบบแจ้งเตือน Toast มุมขวาล่าง
   const [toast, setToast] = useState(null);
@@ -73,17 +102,117 @@ export default function App() {
     });
   }, []);
 
+  // ตั้งค่า History Guard และดักจับปุ่มย้อนกลับ (popstate) ไม่ให้หลุดออกจากแอป
+  useEffect(() => {
+    const currentUser = userRef.current;
+    if (!currentUser) {
+      window.history.replaceState({ sgLoginFloor: true }, '', '#login');
+      window.history.pushState({ sgLoginActive: true }, '', '#login');
+    } else {
+      const startMenu = canAccessMenu(currentUser.role, activeMenuRef.current)
+        ? activeMenuRef.current
+        : getDefaultMenuForRole(currentUser.role);
+      window.history.replaceState(
+        { sgFloor: true, menu: startMenu },
+        '',
+        '#' + startMenu
+      );
+      window.history.pushState(
+        { sgActive: true, menu: startMenu },
+        '',
+        '#' + startMenu
+      );
+    }
+
+    const handlePopState = (event) => {
+      const curUser = userRef.current;
+
+      // กรณีอยู่หน้า Login: กันกดย้อนกลับหลุดออกจากเว็บ
+      if (!curUser) {
+        window.history.pushState({ sgLoginActive: true }, '', '#login');
+        return;
+      }
+
+      const curMenu = activeMenuRef.current;
+
+      // 1. หากเปิดหน้าต่าง Modal อยู่ ให้ปิด Modal ก่อนโดยไม่เปลี่ยนหน้า
+      if (typeof modalCloseHandlerRef.current === 'function') {
+        const closeFn = modalCloseHandlerRef.current;
+        modalCloseHandlerRef.current = null;
+        closeFn();
+        window.history.pushState(
+          { sgActive: true, menu: curMenu },
+          '',
+          '#' + curMenu
+        );
+        return;
+      }
+
+      // 2. หากเปิดแถบเมนูมือถือ (Sidebar) อยู่ ให้พับเก็บเมนู
+      if (sidebarOpenRef.current) {
+        setSidebarOpen(false);
+        window.history.pushState(
+          { sgActive: true, menu: curMenu },
+          '',
+          '#' + curMenu
+        );
+        return;
+      }
+
+      const st = event.state;
+
+      // 3. หากมีประวัติเมนูในแอปก่อนหน้า ให้ย้อนกลับไปเมนูนั้น
+      if (st && st.sgActive && st.menu && canAccessMenu(curUser.role, st.menu)) {
+        setActiveMenu(st.menu);
+        return;
+      }
+
+      // 4. หากถอยมาถึงหน้าแรกสุดของแอปแล้ว (sgFloor หรือไม่มี state) ให้ตรึงไว้ในแอป ไม่ให้เด้งออกนอกเว็บ
+      const fallbackMenu =
+        st && st.menu && canAccessMenu(curUser.role, st.menu)
+          ? st.menu
+          : getDefaultMenuForRole(curUser.role);
+
+      setActiveMenu(fallbackMenu);
+      window.history.replaceState(
+        { sgFloor: true, menu: fallbackMenu },
+        '',
+        '#' + fallbackMenu
+      );
+      window.history.pushState(
+        { sgActive: true, menu: fallbackMenu },
+        '',
+        '#' + fallbackMenu
+      );
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [user]);
+
   useEffect(() => {
     if (user && !canAccessMenu(user.role, activeMenu)) {
-      setActiveMenu(getDefaultMenuForRole(user.role));
+      const defMenu = getDefaultMenuForRole(user.role);
+      setActiveMenu(defMenu);
+      window.history.replaceState(
+        { sgActive: true, menu: defMenu },
+        '',
+        '#' + defMenu
+      );
     }
   }, [user, activeMenu]);
 
   const handleNavigate = useCallback(
     (menuId) => {
-      if (user && canAccessMenu(user.role, menuId)) {
-        setActiveMenu(menuId);
-      }
+      if (!user || !canAccessMenu(user.role, menuId)) return;
+      if (menuId === activeMenuRef.current) return;
+
+      setActiveMenu(menuId);
+      window.history.pushState(
+        { sgActive: true, menu: menuId },
+        '',
+        '#' + menuId
+      );
     },
     [user]
   );
@@ -131,10 +260,6 @@ export default function App() {
     [applyInitPayload]
   );
 
-  /**
-   * อัปเดตข้อมูลหลักทันทีจาก initData ที่แนบมากับผลลัพธ์การบันทึก (ไม่ต้องยิง API รอบที่ 2!)
-   * แต่ถ้า Apps Script เป็นเวอร์ชันเก่าที่ไม่ได้แนบ initData มาด้วย จะ fallback ไปดึงให้ตามปกติ
-   */
   const syncAfterMutation = useCallback(
     async (piggybackedInitData) => {
       if (inFlightMutationsRef.current > 0) {
@@ -154,7 +279,10 @@ export default function App() {
   }, []);
 
   const endMutation = useCallback(() => {
-    inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+    inFlightMutationsRef.current = Math.max(
+      0,
+      inFlightMutationsRef.current - 1
+    );
   }, []);
 
   useEffect(() => {
@@ -164,13 +292,16 @@ export default function App() {
   }, [user, fetchInitData]);
 
   const handleLoginSuccess = (loggedInUser) => {
+    const startMenu = getDefaultMenuForRole(loggedInUser.role);
     setLoginNotice('');
-    setActiveMenu(getDefaultMenuForRole(loggedInUser.role));
+    activeMenuRef.current = startMenu;
+    setActiveMenu(startMenu);
     setUser(loggedInUser);
   };
 
   const handleLogout = () => {
     clearStoredSession();
+    modalCloseHandlerRef.current = null;
     setUser(null);
     setProducts([]);
     setPendingStockIn([]);
@@ -280,6 +411,7 @@ export default function App() {
               setProducts={setProducts}
               beginMutation={beginMutation}
               endMutation={endMutation}
+              registerModalClose={registerModalClose}
               loading={loadingInit}
               onRefresh={syncAfterMutation}
               showToast={showToast}
@@ -306,6 +438,7 @@ export default function App() {
               setProducts={setProducts}
               beginMutation={beginMutation}
               endMutation={endMutation}
+              registerModalClose={registerModalClose}
               recentStockIn={recentStockIn}
               loading={loadingInit}
               onRefresh={syncAfterMutation}
