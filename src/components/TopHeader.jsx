@@ -39,13 +39,14 @@ export default function TopHeader({
 
   return (
     <header className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
-      {/* ด้านซ้าย: ปุ่มเปิดเมนูมือถือ + ชื่อเมนูที่เปิดอยู่ */}
+      {/* ด้านซ้าย: ปุ่ม Hamburger (แสดงทุกขนาดหน้าจอ) + ชื่อเมนูที่เปิดอยู่ */}
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onToggleSidebar}
-          aria-label="เปิดแถบเมนู"
-          className="md:hidden p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 transition"
+          aria-label="เปิดหรือซ่อนแถบเมนู"
+          title="เปิด/ซ่อนแถบเมนูด้านซ้าย"
+          className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 active:scale-95 transition"
         >
           <Menu className="w-5 h-5" />
         </button>

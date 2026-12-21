@@ -32,13 +32,27 @@ function getInitialMenuFromHashOrRole(userObj) {
   return getDefaultMenuForRole(userObj.role);
 }
 
+/**
+ * ตรวจว่าเป็นหน้าจอมือถือแนวตั้ง แท็บเล็ตเล็ก หรือโทรศัพท์แนวนอน (ความสูงน้อยกว่า 560px)
+ * เพื่อให้พับเก็บ Sidebar อัตโนมัติทั้งแนวตั้งและแนวนอนของโทรศัพท์
+ */
+function checkIsCompactViewport() {
+  if (typeof window === 'undefined') return false;
+  const isPhoneLandscape =
+    window.innerHeight < 560 && window.innerWidth > window.innerHeight;
+  return window.innerWidth < 1024 || isPhoneLandscape;
+}
+
 export default function App() {
   const [user, setUser] = useState(() => getStoredSession()?.user || null);
   const [loginNotice, setLoginNotice] = useState('');
   const [activeMenu, setActiveMenu] = useState(() =>
     getInitialMenuFromHashOrRole(getStoredSession()?.user)
   );
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [isCompact, setIsCompact] = useState(() => checkIsCompactViewport());
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => !checkIsCompactViewport()
+  );
 
   // ข้อมูลหลักจาก Google Sheets
   const [products, setProducts] = useState([]);
@@ -64,6 +78,7 @@ export default function App() {
   const userRef = useRef(user);
   const activeMenuRef = useRef(activeMenu);
   const sidebarOpenRef = useRef(sidebarOpen);
+  const isCompactRef = useRef(isCompact);
   const modalCloseHandlerRef = useRef(null);
 
   useEffect(() => {
@@ -77,6 +92,43 @@ export default function App() {
   useEffect(() => {
     sidebarOpenRef.current = sidebarOpen;
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    isCompactRef.current = isCompact;
+  }, [isCompact]);
+
+  // ตรวจจับการปรับขนาดจอและการหมุนโทรศัพท์เป็นแนวนอน เพื่อพับเก็บ Sidebar อัตโนมัติ
+  useEffect(() => {
+    const handleViewportChange = () => {
+      const nextCompact = checkIsCompactViewport();
+      const prevCompact = isCompactRef.current;
+      setIsCompact(nextCompact);
+
+      if (nextCompact && !prevCompact) {
+        setSidebarOpen(false);
+      } else if (!nextCompact && prevCompact) {
+        setSidebarOpen(true);
+      }
+    };
+
+    const handleOrientationChange = () => {
+      // เมื่อหมุนหน้าจอโทรศัพท์ (แนวตั้ง <-> แนวนอน) ให้พับเก็บเมนูอัตโนมัติไม่ให้บังพื้นที่ทำงาน
+      setTimeout(() => {
+        const nextCompact = checkIsCompactViewport();
+        setIsCompact(nextCompact);
+        if (nextCompact) {
+          setSidebarOpen(false);
+        }
+      }, 60);
+    };
+
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+    };
+  }, []);
 
   const registerModalClose = useCallback((fn) => {
     modalCloseHandlerRef.current = fn;
@@ -148,8 +200,8 @@ export default function App() {
         return;
       }
 
-      // 2. หากเปิดแถบเมนูมือถือ (Sidebar) อยู่ ให้พับเก็บเมนู
-      if (sidebarOpenRef.current) {
+      // 2. หากเปิดแถบเมนูแบบ Drawer (มือถือแนวตั้ง/แนวนอน) อยู่ ให้พับเก็บเมนู
+      if (isCompactRef.current && sidebarOpenRef.current) {
         setSidebarOpen(false);
         window.history.pushState(
           { sgActive: true, menu: curMenu },
@@ -339,6 +391,7 @@ export default function App() {
         activeMenu={safeMenuId}
         onSelectMenu={handleNavigate}
         isOpen={sidebarOpen}
+        isCompact={isCompact}
         onClose={() => setSidebarOpen(false)}
         lowStockCount={lowStockCount}
         pendingVerifyCount={pendingStockIn.length}
