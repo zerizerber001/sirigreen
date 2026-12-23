@@ -25,6 +25,7 @@ export default function DashboardPage({
   );
 
   const todaySalesAmount = Number(summary?.todaySalesAmount) || 0;
+  const todayDiscountAmount = Number(summary?.todayDiscountAmount) || 0;
   const todayBillsCount = Number(summary?.todayBillsCount) || 0;
   const totalProducts = products.length;
   const lowStockCount = lowStockItems.length;
@@ -68,6 +69,12 @@ export default function DashboardPage({
             </p>
             <p className="text-xs text-slate-400 mt-1">
               รวม {Number(summary?.todayItemsQty) || 0} ชิ้น
+              {todayDiscountAmount > 0 && (
+                <span className="text-rose-500 font-medium">
+                  {' '}
+                  • ลด -฿{todayDiscountAmount.toLocaleString('th-TH')}
+                </span>
+              )}
             </p>
           </div>
           <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
@@ -204,49 +211,62 @@ export default function DashboardPage({
                 <th className="px-5 py-3 font-semibold">สินค้า</th>
                 <th className="px-5 py-3 font-semibold text-right">จำนวน</th>
                 <th className="px-5 py-3 font-semibold text-right">ราคา/หน่วย</th>
-                <th className="px-5 py-3 font-semibold text-right">รวมเงิน</th>
+                <th className="px-5 py-3 font-semibold text-right">ส่วนลด</th>
+                <th className="px-5 py-3 font-semibold text-right">ยอดสุทธิ</th>
                 <th className="px-5 py-3 font-semibold">ผู้ขาย</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading && todaySales.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-slate-400">
+                  <td colSpan={8} className="px-5 py-10 text-center text-slate-400">
                     กำลังโหลดข้อมูล...
                   </td>
                 </tr>
               ) : todaySales.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-slate-400">
+                  <td colSpan={8} className="px-5 py-10 text-center text-slate-400">
                     ยังไม่มีรายการขายในวันนี้
                   </td>
                 </tr>
               ) : (
-                todaySales.slice(0, 15).map((sale, idx) => (
-                  <tr key={`${sale.time}-${sale.product_id}-${idx}`} className="hover:bg-slate-50/80">
-                    <td className="px-5 py-3 text-slate-600 whitespace-nowrap">
-                      {sale.time}
-                    </td>
-                    <td className="px-5 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                      {sale.product_id}
-                    </td>
-                    <td className="px-5 py-3 font-medium text-slate-800">
-                      {sale.product_name}
-                    </td>
-                    <td className="px-5 py-3 text-right font-semibold text-slate-700">
-                      {sale.qty}
-                    </td>
-                    <td className="px-5 py-3 text-right text-slate-600">
-                      ฿{Number(sale.unit_price).toLocaleString('th-TH')}
-                    </td>
-                    <td className="px-5 py-3 text-right font-semibold text-emerald-700">
-                      ฿{Number(sale.total_price).toLocaleString('th-TH')}
-                    </td>
-                    <td className="px-5 py-3 text-slate-500 whitespace-nowrap">
-                      {sale.seller}
-                    </td>
-                  </tr>
-                ))
+                todaySales.slice(0, 15).map((sale, idx) => {
+                  const disc = Number(sale.discount) || 0;
+                  return (
+                    <tr key={`${sale.time}-${sale.product_id}-${idx}`} className="hover:bg-slate-50/80">
+                      <td className="px-5 py-3 text-slate-600 whitespace-nowrap">
+                        {sale.time}
+                      </td>
+                      <td className="px-5 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                        {sale.product_id}
+                      </td>
+                      <td className="px-5 py-3 font-medium text-slate-800">
+                        {sale.product_name}
+                      </td>
+                      <td className="px-5 py-3 text-right font-semibold text-slate-700">
+                        {sale.qty}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-600 whitespace-nowrap">
+                        ฿{Number(sale.unit_price).toLocaleString('th-TH')}
+                      </td>
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
+                        {disc > 0 ? (
+                          <span className="text-xs font-semibold text-rose-600">
+                            -฿{disc.toLocaleString('th-TH')}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">-</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3 text-right font-semibold text-emerald-700 whitespace-nowrap">
+                        ฿{Number(sale.total_price).toLocaleString('th-TH')}
+                      </td>
+                      <td className="px-5 py-3 text-slate-500 whitespace-nowrap">
+                        {sale.seller}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

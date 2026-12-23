@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   Loader2,
   PackageOpen,
+  Tag,
+  X,
 } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -21,6 +23,8 @@ export default function PosPage({
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   // cart เก็บเป็น { [product_id]: qty }
   const [cart, setCart] = useState({});
+  // discounts เก็บส่วนลดเป็นบาทต่อรายการ { [product_id]: string | number }
+  const [discounts, setDiscounts] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
   // เฉพาะสินค้าที่เปิดขาย (active)
@@ -63,17 +67,38 @@ export default function PosPage({
       .map(([pid, qty]) => {
         const product = productMap[pid];
         if (!product || qty <= 0) return null;
+        const grossSubtotal = qty * Number(product.price);
+        const rawDisc = discounts[pid];
+        const numericDisc =
+          rawDisc === '' || rawDisc === undefined
+            ? 0
+            : Math.min(Math.max(0, Number(rawDisc) || 0), grossSubtotal);
+        const netSubtotal = Math.max(0, grossSubtotal - numericDisc);
+
         return {
           ...product,
           qty,
-          subtotal: qty * Number(product.price),
+          grossSubtotal,
+          rawDiscount: rawDisc ?? '',
+          discount: numericDisc,
+          subtotal: netSubtotal,
         };
       })
       .filter(Boolean);
-  }, [cart, productMap]);
+  }, [cart, discounts, productMap]);
 
   const totalQty = useMemo(
     () => cartItems.reduce((acc, item) => acc + item.qty, 0),
+    [cartItems]
+  );
+
+  const totalGross = useMemo(
+    () => cartItems.reduce((acc, item) => acc + item.grossSubtotal, 0),
+    [cartItems]
+  );
+
+  const totalDiscount = useMemo(
+    () => cartItems.reduce((acc, item) => acc + item.discount, 0),
     [cartItems]
   );
 
@@ -113,6 +138,11 @@ export default function PosPage({
         delete copy[productId];
         return copy;
       });
+      setDiscounts((prev) => {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      });
       return;
     }
 
@@ -120,6 +150,32 @@ export default function PosPage({
     setCart((prev) => ({
       ...prev,
       [productId]: clamped,
+    }));
+
+    // ปรับเพดานส่วนลดอัตโนมัติไม่ให้เกินราคารวมของรายการเมื่อลดจำนวนชิ้นลง
+    const maxLinePrice = clamped * Number(product.price);
+    setDiscounts((prev) => {
+      const cur = prev[productId];
+      if (cur === '' || cur === undefined) return prev;
+      const num = Number(cur) || 0;
+      if (num > maxLinePrice) {
+        return { ...prev, [productId]: maxLinePrice };
+      }
+      return prev;
+    });
+  };
+
+  const updateItemDiscount = (productId, rawVal, maxGross) => {
+    if (rawVal === '') {
+      setDiscounts((prev) => ({ ...prev, [productId]: '' }));
+      return;
+    }
+    const num = Number(rawVal);
+    if (isNaN(num) || num < 0) return;
+    const clamped = Math.min(num, maxGross);
+    setDiscounts((prev) => ({
+      ...prev,
+      [productId]: rawVal !== '' && num <= maxGross ? rawVal : clamped,
     }));
   };
 
@@ -129,18 +185,32 @@ export default function PosPage({
       delete copy[productId];
       return copy;
     });
+    setDiscounts((prev) => {
+      const copy = { ...prev };
+      delete copy[productId];
+      return copy;
+    });
   };
 
-  const clearCart = () => setCart({});
+  const clearCart = () => {
+    setCart({});
+    setDiscounts({});
+  };
 
   const handleCheckout = async () => {
     if (cartItems.length === 0) return;
 
-    // ตรวจสอบจำนวนเทียบสต็อกในหน้าจออีกครั้งก่อนส่ง
     for (const item of cartItems) {
       if (item.qty > Number(item.stock)) {
         showToast(
           `จำนวน "${item.name}" เกินสต็อกที่มีอยู่ (คงเหลือ ${item.stock} ชิ้น)`,
+          'error'
+        );
+        return;
+      }
+      if (item.discount < 0 || item.discount > item.grossSubtotal) {
+        showToast(
+          `ส่วนลดของ "${item.name}" ต้องไม่เกิน ฿${item.grossSubtotal}`,
           'error'
         );
         return;
@@ -152,6 +222,7 @@ export default function PosPage({
       const payloadItems = cartItems.map((item) => ({
         product_id: item.product_id,
         qty: item.qty,
+        discount: item.discount,
       }));
 
       const res = await api.saveSale(payloadItems);
@@ -176,7 +247,6 @@ export default function PosPage({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* ฝั่งซ้าย: รายการสินค้าที่เลือกขายได้ */}
       <div className="lg:col-span-7 xl:col-span-8 space-y-4">
-        {/* แถบค้นหาและปุ่มเลือกหมวดหมู่ */}
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -296,7 +366,7 @@ export default function PosPage({
         )}
       </div>
 
-      {/* ฝั่งขวา: ตะกร้าสินค้าและสรุปยอดเงิน */}
+      {/* ฝั่งขวา: ตะกร้าสินค้า ช่องส่วนลดรายตัว และสรุปยอดเงิน */}
       <div className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20">
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden flex flex-col">
           <div className="px-5 py-4 bg-emerald-950 text-white flex items-center justify-between">
@@ -317,7 +387,7 @@ export default function PosPage({
           </div>
 
           {/* รายการในตะกร้า */}
-          <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+          <div className="divide-y divide-slate-100 max-h-[450px] overflow-y-auto">
             {cartItems.length === 0 ? (
               <div className="px-5 py-14 text-center text-slate-400 text-sm">
                 แตะเลือกสินค้าทางด้านซ้ายเพื่อเพิ่มลงตะกร้า
@@ -325,6 +395,8 @@ export default function PosPage({
             ) : (
               cartItems.map((item) => {
                 const maxStock = Number(item.stock) || 0;
+                const hasDiscount = item.discount > 0;
+
                 return (
                   <div key={item.product_id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
@@ -388,8 +460,76 @@ export default function PosPage({
                         </button>
                       </div>
 
-                      <div className="text-sm font-bold text-emerald-700">
-                        ฿{item.subtotal.toLocaleString('th-TH')}
+                      <div className="text-right">
+                        {hasDiscount && (
+                          <div className="text-xs text-slate-400 line-through">
+                            ฿{item.grossSubtotal.toLocaleString('th-TH')}
+                          </div>
+                        )}
+                        <div className="text-sm font-bold text-emerald-700">
+                          ฿
+                          {item.subtotal.toLocaleString('th-TH', {
+                            minimumFractionDigits: 0,
+                            maximumFractionDigits: 2,
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* ช่องใส่ส่วนลด (บาท) ของสินค้ารายการนี้ */}
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                        <Tag
+                          className={`w-3.5 h-3.5 ${
+                            hasDiscount ? 'text-rose-500' : 'text-slate-400'
+                          }`}
+                        />
+                        <span>ส่วนลดรายการนี้ (บาท)</span>
+                      </label>
+
+                      <div className="relative flex items-center">
+                        <input
+                          type="number"
+                          min="0"
+                          max={item.grossSubtotal}
+                          step="1"
+                          disabled={submitting}
+                          value={item.rawDiscount}
+                          onChange={(e) =>
+                            updateItemDiscount(
+                              item.product_id,
+                              e.target.value,
+                              item.grossSubtotal
+                            )
+                          }
+                          placeholder="0"
+                          className={`w-24 pl-2.5 pr-6 py-1 rounded-lg border text-right text-xs font-semibold focus:outline-none focus:ring-2 ${
+                            hasDiscount
+                              ? 'border-rose-300 bg-rose-50/60 text-rose-700 focus:ring-rose-400'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 focus:bg-white focus:ring-emerald-500'
+                          }`}
+                        />
+                        {hasDiscount ? (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              updateItemDiscount(
+                                item.product_id,
+                                '',
+                                item.grossSubtotal
+                              )
+                            }
+                            title="ล้างส่วนลด"
+                            className="absolute right-1.5 text-rose-400 hover:text-rose-600"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <span className="absolute right-2 text-[11px] text-slate-400 pointer-events-none">
+                            ฿
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -407,10 +547,40 @@ export default function PosPage({
                   {cartItems.length} รายการ ({totalQty} ชิ้น)
                 </span>
               </div>
+
+              {totalDiscount > 0 && (
+                <>
+                  <div className="flex items-center justify-between text-slate-500 text-xs">
+                    <span>ยอดรวมก่อนลด</span>
+                    <span>
+                      ฿
+                      {totalGross.toLocaleString('th-TH', {
+                        minimumFractionDigits: 0,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-rose-600 font-semibold text-xs">
+                    <span>ส่วนลดรวม</span>
+                    <span>
+                      -฿
+                      {totalDiscount.toLocaleString('th-TH', {
+                        minimumFractionDigits: 0,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                  </div>
+                </>
+              )}
+
               <div className="flex items-center justify-between text-lg font-bold text-slate-900 pt-1">
                 <span>ยอดรวมสุทธิ</span>
                 <span className="text-emerald-700 text-2xl">
-                  ฿{totalAmount.toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+                  ฿
+                  {totalAmount.toLocaleString('th-TH', {
+                    minimumFractionDigits: 0,
+                    maximumFractionDigits: 2,
+                  })}
                 </span>
               </div>
             </div>

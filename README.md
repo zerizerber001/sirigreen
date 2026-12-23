@@ -85,11 +85,14 @@
 ---
 
 ### 4. แท็บ `sales` (ประวัติการขายสินค้า)
-หัวตารางแถวที่ 1 (`A1:G1`):
+หัวตารางแถวที่ 1 (`A1:H1` — คอลัมน์ `discount` สร้างให้อัตโนมัติ):
 
-| A | B | C | D | E | F | G |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `date` | `time` | `product_id` | `qty` | `unit_price` | `total_price` | `seller` |
+| A | B | C | D | E | F | G | H |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `date` | `time` | `product_id` | `qty` | `unit_price` | `total_price` | `seller` | `discount` |
+
+- `total_price`: ยอดเงินสุทธิที่รับจริงหลังหักส่วนลด (`(qty * unit_price) - discount`)
+- `discount`: ยอดส่วนลดรวมของรายการนั้น (บาท)
 
 ---
 

@@ -6,6 +6,7 @@ import {
   Banknote,
   Receipt,
   ShoppingBag,
+  Tag,
   Loader2,
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -26,6 +27,8 @@ export default function SalesReportPage({ showToast }) {
   const [sales, setSales] = useState([]);
   const [summary, setSummary] = useState({
     totalRevenue: 0,
+    totalDiscount: 0,
+    totalGross: 0,
     totalQty: 0,
     totalBills: 0,
     totalRows: 0,
@@ -104,10 +107,11 @@ export default function SalesReportPage({ showToast }) {
       'เวลา (time)',
       'รหัสสินค้า (product_id)',
       'ชื่อสินค้า (product_name)',
-      'หมวดหมู่ (category)',
+      'ประเภท (type)',
       'จำนวน (qty)',
       'ราคาต่อหน่วย (unit_price)',
-      'ราคารวม (total_price)',
+      'ส่วนลด (discount)',
+      'ยอดสุทธิ (total_price)',
       'ผู้ขาย (seller)',
     ];
 
@@ -130,6 +134,7 @@ export default function SalesReportPage({ showToast }) {
           r.category,
           r.qty,
           r.unit_price,
+          Number(r.discount) || 0,
           r.total_price,
           r.seller,
         ]
@@ -138,7 +143,6 @@ export default function SalesReportPage({ showToast }) {
       ),
     ];
 
-    // ใส่ UTF-8 BOM (\uFEFF) เพื่อให้ Microsoft Excel เปิดภาษาไทยได้ไม่เพี้ยน
     const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
       type: 'text/csv;charset=utf-8;',
     });
@@ -154,6 +158,9 @@ export default function SalesReportPage({ showToast }) {
 
     showToast('ดาวน์โหลดไฟล์ CSV เรียบร้อยแล้ว');
   };
+
+  const totalDiscountVal = Number(summary.totalDiscount || 0);
+  const totalGrossVal = Number(summary.totalGross || 0);
 
   return (
     <div className="space-y-5">
@@ -246,17 +253,48 @@ export default function SalesReportPage({ showToast }) {
         </form>
       </div>
 
-      {/* การ์ดสรุปยอดรวมในช่วงเวลา */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* การ์ดสรุปยอดรวมในช่วงเวลา (รวมส่วนลด) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-500">ยอดขายรวมทั้งหมด</p>
+            <p className="text-xs font-medium text-slate-500">
+              ยอดขายสุทธิ (รับจริง)
+            </p>
             <p className="text-2xl font-bold text-emerald-700 mt-1">
-              ฿{Number(summary.totalRevenue || 0).toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
+              ฿
+              {Number(summary.totalRevenue || 0).toLocaleString('th-TH', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: 2,
+              })}
+            </p>
+            {totalDiscountVal > 0 && (
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                จากยอดเต็ม ฿{totalGrossVal.toLocaleString('th-TH')}
+              </p>
+            )}
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+            <Banknote className="w-6 h-6" />
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500">ส่วนลดรวมทั้งหมด</p>
+            <p
+              className={`text-2xl font-bold mt-1 ${
+                totalDiscountVal > 0 ? 'text-rose-600' : 'text-slate-800'
+              }`}
+            >
+              {totalDiscountVal > 0 ? '-' : ''}฿
+              {totalDiscountVal.toLocaleString('th-TH', {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: 2,
+              })}
             </p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
-            <Banknote className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+            <Tag className="w-6 h-6" />
           </div>
         </div>
 
@@ -267,19 +305,21 @@ export default function SalesReportPage({ showToast }) {
               {Number(summary.totalBills || 0).toLocaleString('th-TH')} บิล
             </p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center">
+          <div className="w-11 h-11 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
             <Receipt className="w-6 h-6" />
           </div>
         </div>
 
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-500">จำนวนชิ้นที่ขายออก</p>
+            <p className="text-xs font-medium text-slate-500">
+              จำนวนชิ้นที่ขายออก
+            </p>
             <p className="text-2xl font-bold text-slate-800 mt-1">
               {Number(summary.totalQty || 0).toLocaleString('th-TH')} ชิ้น
             </p>
           </div>
-          <div className="w-11 h-11 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center">
+          <div className="w-11 h-11 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center shrink-0">
             <ShoppingBag className="w-6 h-6" />
           </div>
         </div>
@@ -304,59 +344,72 @@ export default function SalesReportPage({ showToast }) {
                 <th className="px-4 py-3 font-semibold">เวลา</th>
                 <th className="px-4 py-3 font-semibold">รหัส</th>
                 <th className="px-4 py-3 font-semibold">ชื่อสินค้า</th>
-                <th className="px-4 py-3 font-semibold">หมวดหมู่</th>
+                <th className="px-4 py-3 font-semibold">ประเภท</th>
                 <th className="px-4 py-3 font-semibold text-right">จำนวน</th>
                 <th className="px-4 py-3 font-semibold text-right">ราคา/หน่วย</th>
-                <th className="px-4 py-3 font-semibold text-right">ยอดรวม</th>
+                <th className="px-4 py-3 font-semibold text-right">ส่วนลด</th>
+                <th className="px-4 py-3 font-semibold text-right">ยอดสุทธิ</th>
                 <th className="px-4 py-3 font-semibold">ผู้ขาย</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
+                  <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
                     กำลังดึงข้อมูลรายงานการขาย...
                   </td>
                 </tr>
               ) : sales.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
+                  <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
                     ไม่พบประวัติการขายในช่วงวันที่ที่เลือก
                   </td>
                 </tr>
               ) : (
-                sales.map((r, idx) => (
-                  <tr
-                    key={`${r.date}-${r.time}-${r.product_id}-${idx}`}
-                    className="hover:bg-slate-50/80"
-                  >
-                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                      {r.date}
-                    </td>
-                    <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
-                      {r.time}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                      {r.product_id}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-800">
-                      {r.product_name}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">{r.category}</td>
-                    <td className="px-4 py-3 text-right font-semibold text-slate-700">
-                      {Number(r.qty).toLocaleString('th-TH')}
-                    </td>
-                    <td className="px-4 py-3 text-right text-slate-600">
-                      ฿{Number(r.unit_price).toLocaleString('th-TH')}
-                    </td>
-                    <td className="px-4 py-3 text-right font-bold text-emerald-700">
-                      ฿{Number(r.total_price).toLocaleString('th-TH')}
-                    </td>
-                    <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
-                      {r.seller}
-                    </td>
-                  </tr>
-                ))
+                sales.map((r, idx) => {
+                  const disc = Number(r.discount) || 0;
+                  return (
+                    <tr
+                      key={`${r.date}-${r.time}-${r.product_id}-${idx}`}
+                      className="hover:bg-slate-50/80"
+                    >
+                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                        {r.date}
+                      </td>
+                      <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
+                        {r.time}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                        {r.product_id}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-800">
+                        {r.product_name}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{r.category}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-slate-700">
+                        {Number(r.qty).toLocaleString('th-TH')}
+                      </td>
+                      <td className="px-4 py-3 text-right text-slate-600 whitespace-nowrap">
+                        ฿{Number(r.unit_price).toLocaleString('th-TH')}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        {disc > 0 ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-600 border border-rose-200">
+                            -฿{disc.toLocaleString('th-TH')}
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">-</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-emerald-700 whitespace-nowrap">
+                        ฿{Number(r.total_price).toLocaleString('th-TH')}
+                      </td>
+                      <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
+                        {r.seller}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

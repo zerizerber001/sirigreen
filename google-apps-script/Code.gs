@@ -6,13 +6,13 @@
  * 1. users     : username | password_hash | name | role (admin / sale / pack) | status
  * 2. products  : product_id | name | type | price | status | total_in | total_sold | stock | total_out
  * 3. stock_in  : date | time | product_id | qty | note | recorded_by | status | original_qty | verified_by | verified_at | verify_note | record_id
- * 4. sales     : date | time | product_id | qty | unit_price | total_price | seller
+ * 4. sales     : date | time | product_id | qty | unit_price | total_price | seller | discount
  * 5. stock_out : date | time | product_id | qty | reason | note | recorded_by
  */
 
 const TIMEZONE = 'Asia/Bangkok';
 const TOKEN_TTL_SECONDS = 21600; // 6 ชั่วโมง
-const SCHEMA_CACHE_KEY = 'SIRIGREEN_SCHEMA_READY_V5';
+const SCHEMA_CACHE_KEY = 'SIRIGREEN_SCHEMA_READY_V6';
 
 const SHEETS = {
   USERS: 'users',
@@ -376,6 +376,7 @@ function buildInitDataFromSheets_(ss) {
   const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
   const todaySales = [];
   let todaySalesAmount = 0;
+  let todayDiscountAmount = 0;
   let todayItemsQty = 0;
   const billKeys = {};
 
@@ -390,10 +391,16 @@ function buildInitDataFromSheets_(ss) {
     const rowTime = formatSheetTime_(r[1]);
     const qty = Number(r[3]) || 0;
     const unitPrice = Number(r[4]) || 0;
-    const totalPrice = Number(r[5]) || qty * unitPrice;
+    const discount = Number(r[7]) || 0;
+    const grossPrice = qty * unitPrice;
+    const totalPrice =
+      r[5] !== '' && r[5] !== null && r[5] !== undefined
+        ? Number(r[5]) || 0
+        : Math.max(0, grossPrice - discount);
     const seller = String(r[6] || '-');
 
     todaySalesAmount += totalPrice;
+    todayDiscountAmount += discount;
     todayItemsQty += qty;
     billKeys[rowDate + '|' + rowTime + '|' + seller] = true;
 
@@ -405,6 +412,8 @@ function buildInitDataFromSheets_(ss) {
       category: productMap[pid] ? productMap[pid].category : '-',
       qty: qty,
       unit_price: unitPrice,
+      gross_price: grossPrice,
+      discount: discount,
       total_price: totalPrice,
       seller: seller,
     });
@@ -424,6 +433,7 @@ function buildInitDataFromSheets_(ss) {
     todaySales: todaySales,
     summary: {
       todaySalesAmount: todaySalesAmount,
+      todayDiscountAmount: todayDiscountAmount,
       todayBillsCount: Object.keys(billKeys).length,
       todayRowsCount: todaySales.length,
       todayItemsQty: todayItemsQty,
@@ -813,9 +823,11 @@ function handleSaveSale_(payload, authUser) {
   }
 
   const aggregatedQty = {};
+  const aggregatedDiscount = {};
   for (let i = 0; i < items.length; i++) {
     const pid = String(items[i].product_id || '').trim();
     const qty = Number(items[i].qty);
+    const rawDiscount = items[i].discount !== undefined && items[i].discount !== '' ? Number(items[i].discount) : 0;
 
     if (!pid || !productInfoMap[pid]) {
       return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
@@ -826,6 +838,12 @@ function handleSaveSale_(payload, authUser) {
         message: 'จำนวนขายของ "' + productInfoMap[pid].name + '" ต้องเป็นจำนวนเต็มมากกว่า 0',
       };
     }
+    if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
+      return {
+        success: false,
+        message: 'ส่วนลดของ "' + productInfoMap[pid].name + '" ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป',
+      };
+    }
     if (productInfoMap[pid].status !== 'active') {
       return {
         success: false,
@@ -833,12 +851,14 @@ function handleSaveSale_(payload, authUser) {
       };
     }
     aggregatedQty[pid] = (aggregatedQty[pid] || 0) + qty;
+    aggregatedDiscount[pid] = (aggregatedDiscount[pid] || 0) + rawDiscount;
   }
 
   const pids = Object.keys(aggregatedQty);
   for (let i = 0; i < pids.length; i++) {
     const pid = pids[i];
     const reqQty = aggregatedQty[pid];
+    const reqDisc = aggregatedDiscount[pid] || 0;
     const prod = productInfoMap[pid];
     if (reqQty > prod.availableStock) {
       return {
@@ -853,6 +873,20 @@ function handleSaveSale_(payload, authUser) {
           ' ชิ้น)',
       };
     }
+    const grossLine = reqQty * prod.price;
+    if (reqDisc > grossLine) {
+      return {
+        success: false,
+        message:
+          'ส่วนลดของ "' +
+          prod.name +
+          '" (' +
+          reqDisc +
+          ' บาท) เกินราคารวมของสินค้า (' +
+          grossLine +
+          ' บาท)',
+      };
+    }
   }
 
   const now = new Date();
@@ -862,25 +896,36 @@ function handleSaveSale_(payload, authUser) {
 
   const rowsToInsert = [];
   let grandTotal = 0;
+  let totalDiscount = 0;
 
   pids.forEach((pid) => {
     const qty = aggregatedQty[pid];
     const unitPrice = productInfoMap[pid].price;
-    const totalPrice = qty * unitPrice;
+    const discount = Math.round((aggregatedDiscount[pid] || 0) * 100) / 100;
+    const totalPrice = Math.max(0, Math.round((qty * unitPrice - discount) * 100) / 100);
     grandTotal += totalPrice;
-    rowsToInsert.push(["'" + dateStr, "'" + timeStr, pid, qty, unitPrice, totalPrice, seller]);
+    totalDiscount += discount;
+    rowsToInsert.push(["'" + dateStr, "'" + timeStr, pid, qty, unitPrice, totalPrice, seller, discount]);
   });
 
   const startRow = salesSheet.getLastRow() + 1;
-  salesSheet.getRange(startRow, 1, rowsToInsert.length, 7).setValues(rowsToInsert);
+  salesSheet.getRange(startRow, 1, rowsToInsert.length, 8).setValues(rowsToInsert);
+
+  const discNote =
+    totalDiscount > 0 ? ' (หักส่วนลด ' + totalDiscount.toLocaleString('th-TH') + ' บาท)' : '';
 
   return {
     success: true,
-    message: 'บันทึกการขายสำเร็จ ยอดรวม ' + grandTotal.toLocaleString('th-TH') + ' บาท',
+    message:
+      'บันทึกการขายสำเร็จ ยอดสุทธิ ' +
+      grandTotal.toLocaleString('th-TH') +
+      ' บาท' +
+      discNote,
     saleSummary: {
       date: dateStr,
       time: timeStr,
       totalAmount: grandTotal,
+      totalDiscount: totalDiscount,
       itemCount: rowsToInsert.length,
       seller: seller,
     },
@@ -912,6 +957,8 @@ function handleGetSalesReport_(payload) {
   const salesAll = salesSheet.getDataRange().getValues();
   const records = [];
   let totalRevenue = 0;
+  let totalDiscount = 0;
+  let totalGross = 0;
   let totalQty = 0;
   const billKeys = {};
 
@@ -926,10 +973,17 @@ function handleGetSalesReport_(payload) {
     const rowTime = formatSheetTime_(r[1]);
     const qty = Number(r[3]) || 0;
     const unitPrice = Number(r[4]) || 0;
-    const totalPrice = Number(r[5]) || qty * unitPrice;
+    const discount = Number(r[7]) || 0;
+    const grossPrice = qty * unitPrice;
+    const totalPrice =
+      r[5] !== '' && r[5] !== null && r[5] !== undefined
+        ? Number(r[5]) || 0
+        : Math.max(0, grossPrice - discount);
     const seller = String(r[6] || '-');
 
     totalRevenue += totalPrice;
+    totalDiscount += discount;
+    totalGross += grossPrice;
     totalQty += qty;
     billKeys[rowDate + '|' + rowTime + '|' + seller] = true;
 
@@ -941,6 +995,8 @@ function handleGetSalesReport_(payload) {
       category: productMap[pid] ? productMap[pid].category : '-',
       qty: qty,
       unit_price: unitPrice,
+      gross_price: grossPrice,
+      discount: discount,
       total_price: totalPrice,
       seller: seller,
     });
@@ -953,6 +1009,8 @@ function handleGetSalesReport_(payload) {
     sales: records,
     summary: {
       totalRevenue: totalRevenue,
+      totalDiscount: totalDiscount,
+      totalGross: totalGross,
       totalQty: totalQty,
       totalBills: Object.keys(billKeys).length,
       totalRows: records.length,
@@ -977,12 +1035,34 @@ function ensureSchemasFast_(ss, forceCheck) {
   ensureStockOutSheet_(ss);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
+  const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
   ensureProductsSchema_(productsSheet);
   ensureStockInSchema_(stockInSheet);
+  ensureSalesSchema_(salesSheet);
   ensureProductFormulas_(productsSheet);
 
   cache.put(SCHEMA_CACHE_KEY, '1', TOKEN_TTL_SECONDS);
+}
+
+function ensureSalesSchema_(salesSheet) {
+  const salesHeaders = [
+    'date',
+    'time',
+    'product_id',
+    'qty',
+    'unit_price',
+    'total_price',
+    'seller',
+    'discount',
+  ];
+  const current = salesSheet.getRange(1, 1, 1, salesHeaders.length).getValues()[0];
+  if (String(current[7] || '').trim() !== 'discount') {
+    salesSheet
+      .getRange(1, 1, 1, salesHeaders.length)
+      .setValues([salesHeaders])
+      .setFontWeight('bold');
+  }
 }
 
 function needsProductsMigrationInMemory_(productAll) {
@@ -1358,7 +1438,16 @@ function setupSheets() {
     },
     {
       name: SHEETS.SALES,
-      headers: ['date', 'time', 'product_id', 'qty', 'unit_price', 'total_price', 'seller'],
+      headers: [
+        'date',
+        'time',
+        'product_id',
+        'qty',
+        'unit_price',
+        'total_price',
+        'seller',
+        'discount',
+      ],
     },
     {
       name: SHEETS.STOCK_OUT,
