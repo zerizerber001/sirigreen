@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   PackageMinus,
   History,
@@ -11,6 +11,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { api } from '../services/api';
+import Pagination from '../components/Pagination';
 
 const STOCK_OUT_REASONS = [
   'สินค้าเสีย / เน่าเสีย',
@@ -24,6 +25,7 @@ const STOCK_OUT_REASONS = [
 export default function StockOutPage({
   products,
   recentStockOut = [],
+  totalStockOutCount = 0,
   loading,
   onRefresh,
   showToast,
@@ -35,6 +37,51 @@ export default function StockOutPage({
   const [reason, setReason] = useState(STOCK_OUT_REASONS[0]);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Server-side Pagination สำหรับตารางประวัติการตัดสต็อก
+  const [histPage, setHistPage] = useState(1);
+  const [histPageSize, setHistPageSize] = useState(15);
+  const [histItems, setHistItems] = useState(recentStockOut || []);
+  const [histTotalItems, setHistTotalItems] = useState(
+    totalStockOutCount || (recentStockOut?.length ?? 0)
+  );
+  const [histTotalPages, setHistTotalPages] = useState(1);
+  const [histLoading, setHistLoading] = useState(false);
+
+  useEffect(() => {
+    if (histPage === 1 && histPageSize === 15) {
+      setHistItems(recentStockOut || []);
+      const total = totalStockOutCount || (recentStockOut?.length ?? 0);
+      setHistTotalItems(total);
+      setHistTotalPages(Math.max(1, Math.ceil(total / 15)));
+    }
+  }, [recentStockOut, totalStockOutCount, histPage, histPageSize]);
+
+  const loadHistoryPage = useCallback(
+    async (targetPage, targetSize = histPageSize) => {
+      setHistLoading(true);
+      try {
+        const res = await api.getStockHistory({
+          historyType: 'out',
+          page: targetPage,
+          pageSize: targetSize,
+        });
+        if (res && res.success) {
+          setHistItems(Array.isArray(res.items) ? res.items : []);
+          setHistPage(res.page || targetPage);
+          setHistTotalItems(res.totalItems || 0);
+          setHistTotalPages(res.totalPages || 1);
+        }
+      } catch (err) {
+        if (err?.code !== 'UNAUTHORIZED') {
+          showToast(err?.message || 'โหลดหน้าประวัติตัดสต็อกไม่สำเร็จ', 'error');
+        }
+      } finally {
+        setHistLoading(false);
+      }
+    },
+    [histPageSize, showToast]
+  );
 
   const categories = useMemo(() => {
     const set = new Set();
@@ -200,7 +247,11 @@ export default function StockOutPage({
         showToast(res.message || 'บันทึกการตัดสต็อกเรียบร้อยแล้ว');
         clearCart();
         setNote('');
+        setHistPage(1);
         await onRefresh(res.initData);
+        if (histPageSize !== 15) {
+          await loadHistoryPage(1, histPageSize);
+        }
       } else {
         showToast(res?.message || 'ไม่สามารถตัดสต็อกได้', 'error');
         await onRefresh(res?.initData);
@@ -520,17 +571,17 @@ export default function StockOutPage({
         </div>
       </div>
 
-      {/* ส่วนล่าง: ตารางประวัติการตัดสต็อกล่าสุด */}
+      {/* ส่วนล่าง: ตารางประวัติการตัดสต็อก (โหลดทีละหน้าจาก Server) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-rose-600" />
             <h2 className="font-semibold text-slate-800">
-              ประวัติการตัดสต็อกล่าสุด
+              ประวัติการตัดสต็อก
             </h2>
           </div>
           <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
-            {recentStockOut.length} รายการล่าสุด
+            ทั้งหมด {histTotalItems.toLocaleString('th-TH')} รายการ
           </span>
         </div>
 
@@ -546,20 +597,20 @@ export default function StockOutPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && recentStockOut.length === 0 ? (
+              {(loading || histLoading) && histItems.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
                     กำลังโหลดประวัติการตัดสต็อก...
                   </td>
                 </tr>
-              ) : recentStockOut.length === 0 ? (
+              ) : histItems.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
                     ยังไม่มีประวัติการตัดสต็อกสินค้า
                   </td>
                 </tr>
               ) : (
-                recentStockOut.map((row, idx) => (
+                histItems.map((row, idx) => (
                   <tr
                     key={`${row.date}-${row.time}-${row.product_id}-${idx}`}
                     className="hover:bg-slate-50/80"
@@ -598,6 +649,24 @@ export default function StockOutPage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={histPage}
+          totalPages={histTotalPages}
+          totalItems={histTotalItems}
+          pageSize={histPageSize}
+          pageSizeOptions={[10, 15, 30, 50]}
+          onPageChange={(nextP) => {
+            setHistPage(nextP);
+            loadHistoryPage(nextP, histPageSize);
+          }}
+          onPageSizeChange={(nextSize) => {
+            setHistPageSize(nextSize);
+            setHistPage(1);
+            loadHistoryPage(1, nextSize);
+          }}
+          loading={histLoading}
+        />
       </div>
     </div>
   );

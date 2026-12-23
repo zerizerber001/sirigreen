@@ -19,6 +19,7 @@ import ProductsPage from './pages/ProductsPage';
 import StockInPage from './pages/StockInPage';
 import VerifyStockPage from './pages/VerifyStockPage';
 import PosPage from './pages/PosPage';
+import SalesBillsPage from './pages/SalesBillsPage';
 import StockBalancePage from './pages/StockBalancePage';
 import StockOutPage from './pages/StockOutPage';
 import SalesReportPage from './pages/SalesReportPage';
@@ -58,7 +59,9 @@ export default function App() {
   const [products, setProducts] = useState([]);
   const [pendingStockIn, setPendingStockIn] = useState([]);
   const [recentStockIn, setRecentStockIn] = useState([]);
+  const [totalStockInCount, setTotalStockInCount] = useState(0);
   const [recentStockOut, setRecentStockOut] = useState([]);
+  const [totalStockOutCount, setTotalStockOutCount] = useState(0);
   const [todaySales, setTodaySales] = useState([]);
   const [summary, setSummary] = useState({
     todaySalesAmount: 0,
@@ -278,8 +281,16 @@ export default function App() {
     setRecentStockIn(
       Array.isArray(res.recentStockIn) ? res.recentStockIn : []
     );
+    setTotalStockInCount(
+      Number(res.totalStockInCount) ||
+        (Array.isArray(res.recentStockIn) ? res.recentStockIn.length : 0)
+    );
     setRecentStockOut(
       Array.isArray(res.recentStockOut) ? res.recentStockOut : []
+    );
+    setTotalStockOutCount(
+      Number(res.totalStockOutCount) ||
+        (Array.isArray(res.recentStockOut) ? res.recentStockOut.length : 0)
     );
     setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
     if (res.summary) {
@@ -455,6 +466,9 @@ export default function App() {
               summary={summary}
               loading={loadingInit}
               onNavigate={handleNavigate}
+              onRefreshInitData={syncAfterMutation}
+              registerModalClose={registerModalClose}
+              showToast={showToast}
             />
           )}
 
@@ -475,6 +489,7 @@ export default function App() {
             <StockInPage
               products={products}
               recentStockIn={recentStockIn}
+              totalStockInCount={totalStockInCount}
               loading={loadingInit}
               onRefresh={syncAfterMutation}
               onNavigate={
@@ -508,6 +523,16 @@ export default function App() {
             />
           )}
 
+          {safeMenuId === 'sales-bills' && (
+            <SalesBillsPage
+              isAdmin={userRole === 'admin'}
+              products={products}
+              onRefreshInitData={syncAfterMutation}
+              registerModalClose={registerModalClose}
+              showToast={showToast}
+            />
+          )}
+
           {safeMenuId === 'stock-balance' && (
             <StockBalancePage
               products={products}
@@ -522,6 +547,7 @@ export default function App() {
             <StockOutPage
               products={products}
               recentStockOut={recentStockOut}
+              totalStockOutCount={totalStockOutCount}
               loading={loadingInit}
               onRefresh={syncAfterMutation}
               showToast={showToast}
@@ -529,7 +555,13 @@ export default function App() {
           )}
 
           {safeMenuId === 'sales-report' && (
-            <SalesReportPage showToast={showToast} />
+            <SalesReportPage
+              isAdmin={userRole === 'admin'}
+              products={products}
+              onRefreshInitData={syncAfterMutation}
+              registerModalClose={registerModalClose}
+              showToast={showToast}
+            />
           )}
         </main>
       </div>

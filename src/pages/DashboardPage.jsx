@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Banknote,
   Receipt,
@@ -11,6 +11,8 @@ import {
   Clock,
   ArrowRight,
 } from 'lucide-react';
+import Pagination from '../components/Pagination';
+import BillDetailModal from '../components/BillDetailModal';
 
 export default function DashboardPage({
   products,
@@ -19,7 +21,13 @@ export default function DashboardPage({
   summary,
   loading,
   onNavigate,
+  onRefreshInitData,
+  registerModalClose,
+  showToast,
 }) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [selectedBillId, setSelectedBillId] = useState(null);
   const lowStockItems = products.filter(
     (p) => p.status === 'active' && Number(p.stock) < 5
   );
@@ -29,6 +37,14 @@ export default function DashboardPage({
   const todayBillsCount = Number(summary?.todayBillsCount) || 0;
   const totalProducts = products.length;
   const lowStockCount = lowStockItems.length;
+
+  const totalSalesRows = todaySales.length;
+  const totalPages = Math.max(1, Math.ceil(totalSalesRows / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedTodaySales = todaySales.slice(
+    (safePage - 1) * pageSize,
+    safePage * pageSize
+  );
 
   return (
     <div className="space-y-6">
@@ -206,8 +222,8 @@ export default function DashboardPage({
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 text-slate-600 text-xs uppercase border-b border-slate-200/70">
               <tr>
+                <th className="px-5 py-3 font-semibold">เลขที่บิล</th>
                 <th className="px-5 py-3 font-semibold">เวลา</th>
-                <th className="px-5 py-3 font-semibold">รหัส</th>
                 <th className="px-5 py-3 font-semibold">สินค้า</th>
                 <th className="px-5 py-3 font-semibold text-right">จำนวน</th>
                 <th className="px-5 py-3 font-semibold text-right">ราคา/หน่วย</th>
@@ -230,17 +246,39 @@ export default function DashboardPage({
                   </td>
                 </tr>
               ) : (
-                todaySales.slice(0, 15).map((sale, idx) => {
+                pagedTodaySales.map((sale, idx) => {
                   const disc = Number(sale.discount) || 0;
+                  const isCancelled = sale.status === 'cancelled';
                   return (
-                    <tr key={`${sale.time}-${sale.product_id}-${idx}`} className="hover:bg-slate-50/80">
+                    <tr
+                      key={`${sale.bill_id || sale.time}-${sale.product_id}-${idx}`}
+                      className={`hover:bg-slate-50/80 ${
+                        isCancelled ? 'bg-red-50/30 text-slate-400' : ''
+                      }`}
+                    >
+                      <td className="px-5 py-3 whitespace-nowrap">
+                        {sale.bill_id ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBillId(sale.bill_id)}
+                            className="font-mono text-xs font-bold text-emerald-700 hover:underline"
+                          >
+                            {sale.bill_id}
+                          </button>
+                        ) : (
+                          '-'
+                        )}
+                      </td>
                       <td className="px-5 py-3 text-slate-600 whitespace-nowrap">
                         {sale.time}
                       </td>
-                      <td className="px-5 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                        {sale.product_id}
-                      </td>
-                      <td className="px-5 py-3 font-medium text-slate-800">
+                      <td
+                        className={`px-5 py-3 font-medium ${
+                          isCancelled
+                            ? 'text-slate-400 line-through'
+                            : 'text-slate-800'
+                        }`}
+                      >
                         {sale.product_name}
                       </td>
                       <td className="px-5 py-3 text-right font-semibold text-slate-700">
@@ -271,7 +309,32 @@ export default function DashboardPage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={safePage}
+          totalPages={totalPages}
+          totalItems={totalSalesRows}
+          pageSize={pageSize}
+          pageSizeOptions={[10, 20, 50]}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+        />
       </div>
+
+      {selectedBillId && (
+        <BillDetailModal
+          billId={selectedBillId}
+          isAdmin={true}
+          products={products}
+          onClose={() => setSelectedBillId(null)}
+          onBillUpdated={onRefreshInitData}
+          registerModalClose={registerModalClose}
+          showToast={showToast}
+        />
+      )}
     </div>
   );
 }

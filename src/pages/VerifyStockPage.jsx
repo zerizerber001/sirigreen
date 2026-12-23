@@ -12,6 +12,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { api } from '../services/api';
+import Pagination from '../components/Pagination';
 
 export default function VerifyStockPage({
   pendingStockIn,
@@ -27,6 +28,10 @@ export default function VerifyStockPage({
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [processingId, setProcessingId] = useState(null);
+  const [pendingPage, setPendingPage] = useState(1);
+  const [pendingPageSize, setPendingPageSize] = useState(10);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(10);
 
   // Modal สำหรับปรับจำนวน + ใส่หมายเหตุ
   const [adjustItem, setAdjustItem] = useState(null);
@@ -65,16 +70,39 @@ export default function VerifyStockPage({
   const verifiedHistory = useMemo(() => {
     const list = recentStockIn.filter((r) => r.status === 'verified');
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return list.slice(0, 20);
-    return list
-      .filter(
-        (r) =>
-          (r.product_name || '').toLowerCase().includes(q) ||
-          (r.product_id || '').toLowerCase().includes(q) ||
-          (r.verified_by || '').toLowerCase().includes(q)
-      )
-      .slice(0, 20);
+    if (!q) return list;
+    return list.filter(
+      (r) =>
+        (r.product_name || '').toLowerCase().includes(q) ||
+        (r.product_id || '').toLowerCase().includes(q) ||
+        (r.verified_by || '').toLowerCase().includes(q)
+    );
   }, [recentStockIn, searchTerm]);
+
+  useEffect(() => {
+    setPendingPage(1);
+    setHistoryPage(1);
+  }, [searchTerm]);
+
+  const pendingTotalPages = Math.max(
+    1,
+    Math.ceil(filteredPending.length / pendingPageSize)
+  );
+  const safePendingPage = Math.min(pendingPage, pendingTotalPages);
+  const pagedPending = filteredPending.slice(
+    (safePendingPage - 1) * pendingPageSize,
+    safePendingPage * pendingPageSize
+  );
+
+  const historyTotalPages = Math.max(
+    1,
+    Math.ceil(verifiedHistory.length / historyPageSize)
+  );
+  const safeHistoryPage = Math.min(historyPage, historyTotalPages);
+  const pagedVerifiedHistory = verifiedHistory.slice(
+    (safeHistoryPage - 1) * historyPageSize,
+    safeHistoryPage * historyPageSize
+  );
 
   const totalPendingUnits = useMemo(
     () => pendingStockIn.reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
@@ -314,7 +342,7 @@ export default function VerifyStockPage({
                   </td>
                 </tr>
               ) : (
-                filteredPending.map((item) => {
+                pagedPending.map((item) => {
                   const isBusy = processingId === item.record_id;
                   return (
                     <tr key={item.record_id} className="hover:bg-amber-50/20">
@@ -395,6 +423,19 @@ export default function VerifyStockPage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={safePendingPage}
+          totalPages={pendingTotalPages}
+          totalItems={filteredPending.length}
+          pageSize={pendingPageSize}
+          pageSizeOptions={[10, 20, 50]}
+          onPageChange={setPendingPage}
+          onPageSizeChange={(s) => {
+            setPendingPageSize(s);
+            setPendingPage(1);
+          }}
+        />
       </div>
 
       {/* ประวัติรายการที่ตรวจสอบยืนยันแล้วล่าสุด */}
@@ -431,7 +472,7 @@ export default function VerifyStockPage({
                   </td>
                 </tr>
               ) : (
-                verifiedHistory.map((row) => {
+                pagedVerifiedHistory.map((row) => {
                   const wasAdjusted =
                     Number(row.original_qty) > 0 &&
                     Number(row.qty) !== Number(row.original_qty);
@@ -483,6 +524,19 @@ export default function VerifyStockPage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={safeHistoryPage}
+          totalPages={historyTotalPages}
+          totalItems={verifiedHistory.length}
+          pageSize={historyPageSize}
+          pageSizeOptions={[10, 20, 50]}
+          onPageChange={setHistoryPage}
+          onPageSizeChange={(s) => {
+            setHistoryPageSize(s);
+            setHistoryPage(1);
+          }}
+        />
       </div>
 
       {/* Modal ปรับจำนวนและยืนยันรับสต็อค */}

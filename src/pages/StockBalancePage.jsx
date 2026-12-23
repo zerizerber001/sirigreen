@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search,
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   PackagePlus,
   ClipboardCheck,
 } from 'lucide-react';
+import Pagination from '../components/Pagination';
 
 export default function StockBalancePage({
   products,
@@ -19,6 +20,8 @@ export default function StockBalancePage({
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   // ALL | LOW (< 5) | OUT (<= 0)
   const [stockFilter, setStockFilter] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
   const categories = useMemo(() => {
     const set = new Set();
@@ -59,6 +62,18 @@ export default function StockBalancePage({
       return matchSearch && matchCat && matchStock;
     });
   }, [products, searchTerm, selectedCategory, stockFilter]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchTerm, selectedCategory, stockFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedProducts = useMemo(
+    () =>
+      filteredProducts.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredProducts, safePage, pageSize]
+  );
 
   const renderStockBadge = (stockVal) => {
     const s = Number(stockVal) || 0;
@@ -237,7 +252,7 @@ export default function StockBalancePage({
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((p) => {
+                pagedProducts.map((p) => {
                   const stock = Number(p.stock) || 0;
                   const totalOut = Number(p.total_out) || 0;
                   return (
@@ -298,6 +313,19 @@ export default function StockBalancePage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={safePage}
+          totalPages={totalPages}
+          totalItems={filteredProducts.length}
+          pageSize={pageSize}
+          pageSizeOptions={[10, 15, 30, 50]}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+        />
       </div>
     </div>
   );

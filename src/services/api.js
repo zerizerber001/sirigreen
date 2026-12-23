@@ -85,7 +85,13 @@ export const api = {
   verifyStockIn: (data) => callApi('verify_stock_in', data),
   deleteStockIn: (record_id) => callApi('delete_stock_in', { record_id }),
   addStockOut: (data) => callApi('add_stock_out', data),
+  getStockHistory: (params) => callApi('get_stock_history', params),
   saveSale: (items) => callApi('save_sale', { items }),
-  getSalesReport: (startDate, endDate) =>
-    callApi('get_sales_report', { startDate, endDate }),
+  getSalesBills: (params) => callApi('get_sales_bills', params),
+  getBillDetail: (bill_id) => callApi('get_bill_detail', { bill_id }),
+  updateSaleBill: (bill_id, items) =>
+    callApi('update_sale_bill', { bill_id, items }),
+  cancelSaleBill: (bill_id) => callApi('cancel_sale_bill', { bill_id }),
+  getSalesReport: (startDate, endDate, options = {}) =>
+    callApi('get_sales_report', { startDate, endDate, ...options }),
 };

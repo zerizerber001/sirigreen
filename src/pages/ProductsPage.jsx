@@ -12,6 +12,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { api } from '../services/api';
+import Pagination from '../components/Pagination';
 
 const SUGGESTED_TYPES = ['พร้อมทาน', 'สลัด', 'ผัก/ผลไม้สด', 'เครื่องดื่ม'];
 
@@ -28,6 +29,8 @@ export default function ProductsPage({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
 
   // สถานะ Modal เพิ่ม/แก้ไขสินค้า
   const [modalOpen, setModalOpen] = useState(false);
@@ -106,6 +109,18 @@ export default function ProductsPage({
       return matchSearch && matchCat && matchStatus;
     });
   }, [products, searchTerm, selectedCategory, selectedStatus]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchTerm, selectedCategory, selectedStatus]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedProducts = useMemo(
+    () =>
+      filteredProducts.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredProducts, safePage, pageSize]
+  );
 
   const openAddModal = () => {
     setFormData({
@@ -447,7 +462,7 @@ export default function ProductsPage({
                   </td>
                 </tr>
               ) : (
-                filteredProducts.map((p) => {
+                pagedProducts.map((p) => {
                   const isActive = p.status === 'active';
                   const isToggling = togglingId === p.product_id;
 
@@ -538,6 +553,19 @@ export default function ProductsPage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={safePage}
+          totalPages={totalPages}
+          totalItems={filteredProducts.length}
+          pageSize={pageSize}
+          pageSizeOptions={[10, 15, 30, 50]}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+        />
       </div>
 
       {/* Modal เพิ่ม / แก้ไขสินค้า */}

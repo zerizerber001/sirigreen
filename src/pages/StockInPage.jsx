@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   PackagePlus,
   History,
@@ -12,10 +12,12 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { api } from '../services/api';
+import Pagination from '../components/Pagination';
 
 export default function StockInPage({
   products,
   recentStockIn,
+  totalStockInCount = 0,
   loading,
   onRefresh,
   onNavigate,
@@ -27,6 +29,51 @@ export default function StockInPage({
   const [cart, setCart] = useState({});
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Server-side Pagination สำหรับตารางประวัติการรับเข้า
+  const [histPage, setHistPage] = useState(1);
+  const [histPageSize, setHistPageSize] = useState(15);
+  const [histItems, setHistItems] = useState(recentStockIn || []);
+  const [histTotalItems, setHistTotalItems] = useState(
+    totalStockInCount || (recentStockIn?.length ?? 0)
+  );
+  const [histTotalPages, setHistTotalPages] = useState(1);
+  const [histLoading, setHistLoading] = useState(false);
+
+  useEffect(() => {
+    if (histPage === 1 && histPageSize === 15) {
+      setHistItems(recentStockIn || []);
+      const total = totalStockInCount || (recentStockIn?.length ?? 0);
+      setHistTotalItems(total);
+      setHistTotalPages(Math.max(1, Math.ceil(total / 15)));
+    }
+  }, [recentStockIn, totalStockInCount, histPage, histPageSize]);
+
+  const loadHistoryPage = useCallback(
+    async (targetPage, targetSize = histPageSize) => {
+      setHistLoading(true);
+      try {
+        const res = await api.getStockHistory({
+          historyType: 'in',
+          page: targetPage,
+          pageSize: targetSize,
+        });
+        if (res && res.success) {
+          setHistItems(Array.isArray(res.items) ? res.items : []);
+          setHistPage(res.page || targetPage);
+          setHistTotalItems(res.totalItems || 0);
+          setHistTotalPages(res.totalPages || 1);
+        }
+      } catch (err) {
+        if (err?.code !== 'UNAUTHORIZED') {
+          showToast(err?.message || 'โหลดหน้าประวัติรับเข้าไม่สำเร็จ', 'error');
+        }
+      } finally {
+        setHistLoading(false);
+      }
+    },
+    [histPageSize, showToast]
+  );
 
   const categories = useMemo(() => {
     const set = new Set();
@@ -151,7 +198,11 @@ export default function StockInPage({
         showToast(res.message || 'บันทึกรับเข้าสต็อคเรียบร้อยแล้ว');
         clearCart();
         setNote('');
+        setHistPage(1);
         await onRefresh(res.initData);
+        if (histPageSize !== 15) {
+          await loadHistoryPage(1, histPageSize);
+        }
       } else {
         showToast(res?.message || 'บันทึกรับเข้าสต็อคไม่สำเร็จ', 'error');
       }
@@ -474,17 +525,17 @@ export default function StockInPage({
         </div>
       </div>
 
-      {/* ส่วนล่าง: ตารางประวัติการรับเข้าล่าสุด */}
+      {/* ส่วนล่าง: ตารางประวัติการรับเข้า (โหลดทีละหน้าจาก Server) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-emerald-600" />
             <h2 className="font-semibold text-slate-800">
-              ประวัติการรับเข้าสต็อคล่าสุด
+              ประวัติการรับเข้าสต็อค
             </h2>
           </div>
           <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
-            {recentStockIn.length} รายการล่าสุด
+            ทั้งหมด {histTotalItems.toLocaleString('th-TH')} รายการ
           </span>
         </div>
 
@@ -501,20 +552,20 @@ export default function StockInPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && recentStockIn.length === 0 ? (
+              {(loading || histLoading) && histItems.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     กำลังโหลดประวัติรับเข้า...
                   </td>
                 </tr>
-              ) : recentStockIn.length === 0 ? (
+              ) : histItems.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     ยังไม่มีประวัติการรับสินค้าเข้าสต็อค
                   </td>
                 </tr>
               ) : (
-                recentStockIn.map((row, idx) => {
+                histItems.map((row, idx) => {
                   const isPending = row.status === 'pending';
                   return (
                     <tr
@@ -568,6 +619,24 @@ export default function StockInPage({
             </tbody>
           </table>
         </div>
+
+        <Pagination
+          page={histPage}
+          totalPages={histTotalPages}
+          totalItems={histTotalItems}
+          pageSize={histPageSize}
+          pageSizeOptions={[10, 15, 30, 50]}
+          onPageChange={(nextP) => {
+            setHistPage(nextP);
+            loadHistoryPage(nextP, histPageSize);
+          }}
+          onPageSizeChange={(nextSize) => {
+            setHistPageSize(nextSize);
+            setHistPage(1);
+            loadHistoryPage(1, nextSize);
+          }}
+          loading={histLoading}
+        />
       </div>
     </div>
   );
