@@ -240,11 +240,10 @@ export default function SalesReportPage({
                 key={btn.id}
                 type="button"
                 onClick={() => applyPreset(btn.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-                  activePreset === btn.id
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${activePreset === btn.id
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
               >
                 {btn.label}
               </button>
@@ -346,9 +345,8 @@ export default function SalesReportPage({
           <div>
             <p className="text-xs font-medium text-slate-500">ส่วนลดรวมทั้งหมด</p>
             <p
-              className={`text-2xl font-bold mt-1 ${
-                totalDiscountVal > 0 ? 'text-rose-600' : 'text-slate-800'
-              }`}
+              className={`text-2xl font-bold mt-1 ${totalDiscountVal > 0 ? 'text-rose-600' : 'text-slate-800'
+                }`}
             >
               {totalDiscountVal > 0 ? '-' : ''}฿
               {totalDiscountVal.toLocaleString('th-TH', {
@@ -415,10 +413,13 @@ export default function SalesReportPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && sales.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
-                    กำลังดึงข้อมูลรายงานการขาย...
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                      กำลังดึงข้อมูลรายงานการขาย...
+                    </span>
                   </td>
                 </tr>
               ) : sales.length === 0 ? (
@@ -435,9 +436,8 @@ export default function SalesReportPage({
                   return (
                     <tr
                       key={`${r.bill_id}-${r.product_id}-${idx}`}
-                      className={`hover:bg-slate-50/80 ${
-                        isCancelled ? 'bg-red-50/30 text-slate-400' : ''
-                      }`}
+                      className={`hover:bg-slate-50/80 ${isCancelled ? 'bg-red-50/30 text-slate-400' : ''
+                        }`}
                     >
                       <td className="px-4 py-3 whitespace-nowrap">
                         {r.bill_id ? (
@@ -463,11 +463,10 @@ export default function SalesReportPage({
                       </td>
                       <td className="px-4 py-3">
                         <div
-                          className={`font-medium ${
-                            isCancelled
-                              ? 'text-slate-400 line-through'
-                              : 'text-slate-800'
-                          }`}
+                          className={`font-medium ${isCancelled
+                            ? 'text-slate-400 line-through'
+                            : 'text-slate-800'
+                            }`}
                         >
                           {r.product_name}
                         </div>
@@ -492,11 +491,10 @@ export default function SalesReportPage({
                         )}
                       </td>
                       <td
-                        className={`px-4 py-3 text-right font-bold whitespace-nowrap ${
-                          isCancelled
-                            ? 'text-slate-400 line-through'
-                            : 'text-emerald-700'
-                        }`}
+                        className={`px-4 py-3 text-right font-bold whitespace-nowrap ${isCancelled
+                          ? 'text-slate-400 line-through'
+                          : 'text-emerald-700'
+                          }`}
                       >
                         ฿{Number(r.total_price).toLocaleString('th-TH')}
                       </td>

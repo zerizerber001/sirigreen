@@ -254,11 +254,10 @@ export default function StockInPage({
               <button
                 type="button"
                 onClick={() => setSelectedCategory('ALL')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                  selectedCategory === 'ALL'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === 'ALL'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
               >
                 ทั้งหมด ({products.length})
               </button>
@@ -267,11 +266,10 @@ export default function StockInPage({
                   key={cat}
                   type="button"
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                    selectedCategory === cat
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === cat
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
                 >
                   {cat}
                 </button>
@@ -302,11 +300,10 @@ export default function StockInPage({
                     key={p.product_id}
                     type="button"
                     onClick={() => addToCart(p, 1)}
-                    className={`relative text-left bg-white rounded-2xl p-4 border transition flex flex-col justify-between min-h-[128px] ${
-                      isSelected
-                        ? 'border-emerald-500 ring-2 ring-emerald-500/20 shadow-sm'
-                        : 'border-slate-200/80 hover:border-emerald-400 hover:shadow-sm'
-                    }`}
+                    className={`relative text-left bg-white rounded-2xl p-4 border transition flex flex-col justify-between min-h-[128px] ${isSelected
+                      ? 'border-emerald-500 ring-2 ring-emerald-500/20 shadow-sm'
+                      : 'border-slate-200/80 hover:border-emerald-400 hover:shadow-sm'
+                      }`}
                   >
                     {isSelected && (
                       <span className="absolute -top-2 -right-2 px-2 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center shadow">
@@ -552,10 +549,13 @@ export default function StockInPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(loading || histLoading) && histItems.length === 0 ? (
+              {loading || histLoading ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
-                    กำลังโหลดประวัติรับเข้า...
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                      กำลังโหลดประวัติรับเข้า...
+                    </span>
                   </td>
                 </tr>
               ) : histItems.length === 0 ? (
@@ -586,11 +586,10 @@ export default function StockInPage({
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                            isPending
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-100 text-emerald-800'
-                          }`}
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${isPending
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                            }`}
                         >
                           +{Number(row.qty).toLocaleString('th-TH')}
                         </span>

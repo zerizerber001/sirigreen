@@ -291,11 +291,10 @@ export default function StockOutPage({
               <button
                 type="button"
                 onClick={() => setSelectedCategory('ALL')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                  selectedCategory === 'ALL'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === 'ALL'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
               >
                 ทั้งหมด ({products.length})
               </button>
@@ -304,11 +303,10 @@ export default function StockOutPage({
                   key={cat}
                   type="button"
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                    selectedCategory === cat
-                      ? 'bg-rose-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition ${selectedCategory === cat
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
                 >
                   {cat}
                 </button>
@@ -340,13 +338,12 @@ export default function StockOutPage({
                     type="button"
                     disabled={outOfStock}
                     onClick={() => addToCart(p)}
-                    className={`relative text-left bg-white rounded-2xl p-4 border transition flex flex-col justify-between min-h-[128px] ${
-                      outOfStock
-                        ? 'border-slate-200 opacity-55 cursor-not-allowed bg-slate-50'
-                        : isSelected
+                    className={`relative text-left bg-white rounded-2xl p-4 border transition flex flex-col justify-between min-h-[128px] ${outOfStock
+                      ? 'border-slate-200 opacity-55 cursor-not-allowed bg-slate-50'
+                      : isSelected
                         ? 'border-rose-500 ring-2 ring-rose-500/20 shadow-sm'
                         : 'border-slate-200/80 hover:border-rose-400 hover:shadow-sm'
-                    }`}
+                      }`}
                   >
                     {isSelected && (
                       <span className="absolute -top-2 -right-2 px-2 h-6 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow">
@@ -375,19 +372,18 @@ export default function StockOutPage({
                       <span className="text-xs text-slate-500">สต็อกปัจจุบัน</span>
 
                       <span
-                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                          outOfStock
-                            ? 'bg-slate-200 text-slate-500'
-                            : stock < 5
+                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${outOfStock
+                          ? 'bg-slate-200 text-slate-500'
+                          : stock < 5
                             ? 'bg-amber-100 text-amber-800'
                             : 'bg-emerald-50 text-emerald-700'
-                        }`}
+                          }`}
                       >
                         {outOfStock
                           ? 'ไม่มีสต็อก (0)'
                           : reachedMax
-                          ? `เลือกครบ ${stock} ชิ้น`
-                          : `คงเหลือ ${stock} ชิ้น`}
+                            ? `เลือกครบ ${stock} ชิ้น`
+                            : `คงเหลือ ${stock} ชิ้น`}
                       </span>
                     </div>
                   </button>
@@ -597,10 +593,13 @@ export default function StockOutPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(loading || histLoading) && histItems.length === 0 ? (
+              {loading || histLoading ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
-                    กำลังโหลดประวัติการตัดสต็อก...
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                      กำลังโหลดประวัติการตัดสต็อก...
+                    </span>
                   </td>
                 </tr>
               ) : histItems.length === 0 ? (

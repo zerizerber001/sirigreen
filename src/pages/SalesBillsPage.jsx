@@ -204,11 +204,10 @@ export default function SalesBillsPage({
           <div>
             <p className="text-xs font-medium text-slate-500">ส่วนลดรวมในบิล</p>
             <p
-              className={`text-2xl font-bold mt-1 ${
-                Number(summary.totalDiscount) > 0
-                  ? 'text-rose-600'
-                  : 'text-slate-800'
-              }`}
+              className={`text-2xl font-bold mt-1 ${Number(summary.totalDiscount) > 0
+                ? 'text-rose-600'
+                : 'text-slate-800'
+                }`}
             >
               {Number(summary.totalDiscount) > 0 ? '-' : ''}฿
               {Number(summary.totalDiscount || 0).toLocaleString('th-TH', {
@@ -240,11 +239,10 @@ export default function SalesBillsPage({
                 key={btn.id}
                 type="button"
                 onClick={() => applyPreset(btn.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${
-                  activePreset === btn.id
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${activePreset === btn.id
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
               >
                 {btn.label}
               </button>
@@ -353,10 +351,13 @@ export default function SalesBillsPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && bills.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-12 text-center text-slate-400">
-                    กำลังดึงรายการบิลขาย...
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                      กำลังดึงรายการบิลขาย...
+                    </span>
                   </td>
                 </tr>
               ) : bills.length === 0 ? (
@@ -376,11 +377,10 @@ export default function SalesBillsPage({
                     <tr
                       key={b.bill_id}
                       onClick={() => setSelectedBill(b)}
-                      className={`cursor-pointer transition ${
-                        isCancelled
-                          ? 'bg-red-50/30 text-slate-400 hover:bg-red-50/60'
-                          : 'hover:bg-emerald-50/40'
-                      }`}
+                      className={`cursor-pointer transition ${isCancelled
+                        ? 'bg-red-50/30 text-slate-400 hover:bg-red-50/60'
+                        : 'hover:bg-emerald-50/40'
+                        }`}
                     >
                       <td className="px-4 py-3.5 font-mono text-xs font-bold text-emerald-800 whitespace-nowrap">
                         {b.bill_id}
@@ -407,11 +407,10 @@ export default function SalesBillsPage({
                         )}
                       </td>
                       <td
-                        className={`px-4 py-3.5 text-right font-bold whitespace-nowrap ${
-                          isCancelled
-                            ? 'text-slate-400 line-through'
-                            : 'text-emerald-700'
-                        }`}
+                        className={`px-4 py-3.5 text-right font-bold whitespace-nowrap ${isCancelled
+                          ? 'text-slate-400 line-through'
+                          : 'text-emerald-700'
+                          }`}
                       >
                         ฿{Number(b.net_amount).toLocaleString('th-TH')}
                       </td>
@@ -428,19 +427,18 @@ export default function SalesBillsPage({
                       </td>
                       <td className="px-4 py-3.5 text-center whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                            isCancelled
-                              ? 'bg-red-100 text-red-700'
-                              : b.edited_by
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${isCancelled
+                            ? 'bg-red-100 text-red-700'
+                            : b.edited_by
                               ? 'bg-amber-100 text-amber-900'
                               : 'bg-emerald-100 text-emerald-800'
-                          }`}
+                            }`}
                         >
                           {isCancelled
                             ? 'ยกเลิกแล้ว'
                             : b.edited_by
-                            ? 'แก้ไขแล้ว'
-                            : 'ปกติ'}
+                              ? 'แก้ไขแล้ว'
+                              : 'ปกติ'}
                         </span>
                       </td>
                       <td
