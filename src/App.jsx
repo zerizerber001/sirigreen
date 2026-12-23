@@ -76,6 +76,8 @@ export default function App() {
   const [initError, setInitError] = useState('');
 
   const inFlightMutationsRef = useRef(0);
+  // ข้ามการดึงข้อมูลซ้ำหลังล็อกอิน เมื่อ Server แนบข้อมูลหน้าหลักมากับผลล็อกอินแล้ว
+  const skipNextInitFetchRef = useRef(false);
 
   // Refs สำหรับจัดการปุ่มย้อนกลับ (Back Button) ของมือถือและเบราว์เซอร์ให้อยู่ในแอปเสมอ
   const userRef = useRef(user);
@@ -350,13 +352,21 @@ export default function App() {
 
   useEffect(() => {
     if (user) {
+      if (skipNextInitFetchRef.current) {
+        skipNextInitFetchRef.current = false;
+        return;
+      }
       fetchInitData(false, false);
     }
   }, [user, fetchInitData]);
 
-  const handleLoginSuccess = (loggedInUser) => {
+  const handleLoginSuccess = (loggedInUser, preloadedInitData) => {
     const startMenu = getDefaultMenuForRole(loggedInUser.role);
     setLoginNotice('');
+    if (preloadedInitData && preloadedInitData.success) {
+      applyInitPayload(preloadedInitData);
+      skipNextInitFetchRef.current = true;
+    }
     activeMenuRef.current = startMenu;
     setActiveMenu(startMenu);
     setUser(loggedInUser);

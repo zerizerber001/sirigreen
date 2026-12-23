@@ -40,7 +40,7 @@ export default function StockOutPage({
 
   // Server-side Pagination สำหรับตารางประวัติการตัดสต็อก
   const [histPage, setHistPage] = useState(1);
-  const [histPageSize, setHistPageSize] = useState(15);
+  const [histPageSize, setHistPageSize] = useState(10);
   const [histItems, setHistItems] = useState(recentStockOut || []);
   const [histTotalItems, setHistTotalItems] = useState(
     totalStockOutCount || (recentStockOut?.length ?? 0)
@@ -49,11 +49,11 @@ export default function StockOutPage({
   const [histLoading, setHistLoading] = useState(false);
 
   useEffect(() => {
-    if (histPage === 1 && histPageSize === 15) {
+    if (histPage === 1 && histPageSize === 10) {
       setHistItems(recentStockOut || []);
       const total = totalStockOutCount || (recentStockOut?.length ?? 0);
       setHistTotalItems(total);
-      setHistTotalPages(Math.max(1, Math.ceil(total / 15)));
+      setHistTotalPages(Math.max(1, Math.ceil(total / 10)));
     }
   }, [recentStockOut, totalStockOutCount, histPage, histPageSize]);
 
@@ -249,7 +249,7 @@ export default function StockOutPage({
         setNote('');
         setHistPage(1);
         await onRefresh(res.initData);
-        if (histPageSize !== 15) {
+        if (histPageSize !== 10) {
           await loadHistoryPage(1, histPageSize);
         }
       } else {

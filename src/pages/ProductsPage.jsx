@@ -30,7 +30,7 @@ export default function ProductsPage({
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(10);
 
   // สถานะ Modal เพิ่ม/แก้ไขสินค้า
   const [modalOpen, setModalOpen] = useState(false);

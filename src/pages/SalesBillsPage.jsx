@@ -37,7 +37,7 @@ export default function SalesBillsPage({
   const [appliedSearch, setAppliedSearch] = useState('');
 
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(10);
   const [bills, setBills] = useState([]);
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -105,7 +105,7 @@ export default function SalesBillsPage({
       q: '',
       st: 'ALL',
       p: 1,
-      ps: 15,
+      ps: 10,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

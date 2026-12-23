@@ -24,7 +24,7 @@ export default function LoginPage({ onLoginSuccess, initialNotice }) {
       const res = await api.login(trimmedUser, password);
       if (res && res.success && res.token && res.user) {
         saveStoredSession(res.token, res.user);
-        onLoginSuccess(res.user);
+        onLoginSuccess(res.user, res.initData);
       } else {
         setErrorMsg(res?.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
       }

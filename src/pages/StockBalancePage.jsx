@@ -21,7 +21,7 @@ export default function StockBalancePage({
   // ALL | LOW (< 5) | OUT (<= 0)
   const [stockFilter, setStockFilter] = useState('ALL');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(15);
+  const [pageSize, setPageSize] = useState(10);
 
   const categories = useMemo(() => {
     const set = new Set();

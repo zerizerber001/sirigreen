@@ -32,7 +32,7 @@ export default function StockInPage({
 
   // Server-side Pagination สำหรับตารางประวัติการรับเข้า
   const [histPage, setHistPage] = useState(1);
-  const [histPageSize, setHistPageSize] = useState(15);
+  const [histPageSize, setHistPageSize] = useState(10);
   const [histItems, setHistItems] = useState(recentStockIn || []);
   const [histTotalItems, setHistTotalItems] = useState(
     totalStockInCount || (recentStockIn?.length ?? 0)
@@ -41,11 +41,11 @@ export default function StockInPage({
   const [histLoading, setHistLoading] = useState(false);
 
   useEffect(() => {
-    if (histPage === 1 && histPageSize === 15) {
+    if (histPage === 1 && histPageSize === 10) {
       setHistItems(recentStockIn || []);
       const total = totalStockInCount || (recentStockIn?.length ?? 0);
       setHistTotalItems(total);
-      setHistTotalPages(Math.max(1, Math.ceil(total / 15)));
+      setHistTotalPages(Math.max(1, Math.ceil(total / 10)));
     }
   }, [recentStockIn, totalStockInCount, histPage, histPageSize]);
 
@@ -200,7 +200,7 @@ export default function StockInPage({
         setNote('');
         setHistPage(1);
         await onRefresh(res.initData);
-        if (histPageSize !== 15) {
+        if (histPageSize !== 10) {
           await loadHistoryPage(1, histPageSize);
         }
       } else {

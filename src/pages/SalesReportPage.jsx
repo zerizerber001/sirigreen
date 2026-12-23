@@ -35,7 +35,7 @@ export default function SalesReportPage({
   const [activePreset, setActivePreset] = useState('TODAY');
   const [sales, setSales] = useState([]);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(10);
   const [totalItems, setTotalItems] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [summary, setSummary] = useState({
@@ -88,7 +88,7 @@ export default function SalesReportPage({
   );
 
   useEffect(() => {
-    fetchReport(todayStr, todayStr, 1, 20);
+    fetchReport(todayStr, todayStr, 1, 10);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

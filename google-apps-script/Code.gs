@@ -13,6 +13,82 @@
 const TIMEZONE = 'Asia/Bangkok';
 const TOKEN_TTL_SECONDS = 21600; // 6 ชั่วโมง
 const SCHEMA_CACHE_KEY = 'SIRIGREEN_SCHEMA_READY_V7';
+const INIT_CACHE_KEY = 'SIRIGREEN_INIT_DATA_V1';
+const INIT_CACHE_TTL_SECONDS = 300; // แคชข้อมูลหน้าหลัก 5 นาที (ถูกรีเฟรชอัตโนมัติทุกครั้งที่มีการบันทึก)
+const DEFAULT_PAGE_SIZE = 10;
+
+/**
+ * Request-scoped memo: อ่านแต่ละชีตจาก Google Sheets เพียงครั้งเดียวต่อ 1 คำสั่ง
+ * (ลดจำนวน RPC ที่ช้าที่สุดของ Apps Script ลงเหลือ 1/3 – 1/5)
+ */
+let REQ_SHEET_MEMO_ = {};
+
+function readSheetValues_(sheet) {
+  const name = sheet.getName();
+  if (!REQ_SHEET_MEMO_[name]) {
+    REQ_SHEET_MEMO_[name] = sheet.getDataRange().getValues();
+  }
+  return REQ_SHEET_MEMO_[name];
+}
+
+function invalidateSheetMemo_(names) {
+  if (!names) {
+    REQ_SHEET_MEMO_ = {};
+    return;
+  }
+  names.forEach((n) => {
+    delete REQ_SHEET_MEMO_[n];
+  });
+}
+
+/**
+ * Cross-request cache (CacheService + gzip + แบ่ง chunk) เก็บผลลัพธ์ initData ไว้ตอบทันทีโดยไม่ต้องอ่านชีต
+ */
+function putChunkedCache_(key, obj, ttlSeconds) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const json = JSON.stringify(obj);
+    const gz = Utilities.gzip(Utilities.newBlob(json, 'application/json', 'd.json'));
+    const b64 = Utilities.base64Encode(gz.getBytes());
+    const size = 90000;
+    const n = Math.ceil(b64.length / size);
+    if (n > 25) return;
+    const map = {};
+    for (let i = 0; i < n; i++) {
+      map[key + '_' + i] = b64.substr(i * size, size);
+    }
+    map[key + '_meta'] = String(n);
+    cache.putAll(map, ttlSeconds);
+  } catch (e) {
+    // แคชล้มเหลวได้ ไม่กระทบการทำงานหลัก
+  }
+}
+
+function getChunkedCache_(key) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const meta = cache.get(key + '_meta');
+    if (!meta) return null;
+    const n = parseInt(meta, 10);
+    if (!n || n < 1) return null;
+    const keys = [];
+    for (let i = 0; i < n; i++) keys.push(key + '_' + i);
+    const got = cache.getAll(keys);
+    let b64 = '';
+    for (let i = 0; i < n; i++) {
+      const part = got[key + '_' + i];
+      if (!part) return null;
+      b64 += part;
+    }
+    const bytes = Utilities.base64Decode(b64);
+    const json = Utilities.ungzip(
+      Utilities.newBlob(bytes, 'application/x-gzip', 'd.gz')
+    ).getDataAsString();
+    return JSON.parse(json);
+  } catch (e) {
+    return null;
+  }
+}
 
 const SHEETS = {
   USERS: 'users',
@@ -93,6 +169,7 @@ function doGet() {
 }
 
 function doPost(e) {
+  REQ_SHEET_MEMO_ = {};
   try {
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResponse_({ success: false, message: 'ไม่พบข้อมูลคำสั่ง (Empty payload)' });
@@ -106,7 +183,16 @@ function doPost(e) {
     }
 
     if (action === 'login') {
-      return jsonResponse_(handleLogin_(payload));
+      const loginRes = handleLogin_(payload);
+      // แนบข้อมูลหน้าหลักไปกับการล็อกอินเลย (ลดการรอ 1 รอบการเชื่อมต่อหลังเข้าสู่ระบบ)
+      if (loginRes && loginRes.success) {
+        try {
+          loginRes.initData = handleGetInitData_(false);
+        } catch (initErr) {
+          // หากดึงข้อมูลไม่สำเร็จ ให้หน้าเว็บไปดึงเองต่อ
+        }
+      }
+      return jsonResponse_(loginRes);
     }
 
     const authUser = verifyToken_(payload.token);
@@ -223,7 +309,7 @@ function handleLogin_(payload) {
   }
 
   const sheet = getRequiredSheet_(SHEETS.USERS);
-  const allValues = sheet.getDataRange().getValues();
+  const allValues = readSheetValues_(sheet);
   const inputHash = sha256Hex_(passwordInput);
 
   for (let i = 1; i < allValues.length; i++) {
@@ -262,35 +348,52 @@ function handleLogin_(payload) {
   return { success: false, message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
 }
 
-function handleGetInitData_(forceSchemaCheck) {
+function handleGetInitData_(forceRefresh) {
+  const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
+
+  // Cache Hit: ตอบกลับทันทีโดยไม่ต้องอ่านชีตเลย (ปุ่มรีเฟรชบังคับดึงใหม่จากชีต)
+  if (!forceRefresh) {
+    const cached = getChunkedCache_(INIT_CACHE_KEY);
+    if (cached && cached.success && cached.today === todayStr) {
+      return cached;
+    }
+  }
+
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, forceSchemaCheck);
+  ensureSchemasFast_(ss, forceRefresh);
   return buildInitDataFromSheets_(ss);
 }
 
-function buildInitDataFromSheets_(ss) {
+function buildInitDataFromSheets_(ss, dirtySheets) {
+  if (dirtySheets) invalidateSheetMemo_(dirtySheets);
+  const result = computeInitDataFromSheets_(ss);
+  putChunkedCache_(INIT_CACHE_KEY, result, INIT_CACHE_TTL_SECONDS);
+  return result;
+}
+
+function computeInitDataFromSheets_(ss) {
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
 
-  let productAll = productsSheet.getDataRange().getValues();
-  let stockInAll = stockInSheet.getDataRange().getValues();
-  let salesAll = salesSheet.getDataRange().getValues();
-  const stockOutAll = stockOutSheet.getDataRange().getValues();
+  let productAll = readSheetValues_(productsSheet);
+  let stockInAll = readSheetValues_(stockInSheet);
+  let salesAll = readSheetValues_(salesSheet);
+  const stockOutAll = readSheetValues_(stockOutSheet);
 
   if (needsProductsMigrationInMemory_(productAll)) {
     ensureProductsSchema_(productsSheet);
     ensureProductFormulas_(productsSheet);
-    productAll = productsSheet.getDataRange().getValues();
+    productAll = readSheetValues_(productsSheet);
   }
   if (needsStockInMigrationInMemory_(stockInAll)) {
     ensureStockInSchema_(stockInSheet);
-    stockInAll = stockInSheet.getDataRange().getValues();
+    stockInAll = readSheetValues_(stockInSheet);
   }
   if (needsSalesMigrationInMemory_(salesAll)) {
     ensureSalesSchema_(salesSheet);
-    salesAll = salesSheet.getDataRange().getValues();
+    salesAll = readSheetValues_(salesSheet);
   }
 
   const productRows = productAll.length > 1 ? productAll.slice(1) : [];
@@ -401,7 +504,7 @@ function buildInitDataFromSheets_(ss) {
     };
 
     if (st === 'pending') pendingStockIn.push(recordObj);
-    if (recentStockIn.length < 15) recentStockIn.push(recordObj);
+    if (recentStockIn.length < DEFAULT_PAGE_SIZE) recentStockIn.push(recordObj);
   }
 
   const recentStockOut = [];
@@ -412,7 +515,7 @@ function buildInitDataFromSheets_(ss) {
     if (!pid) continue;
     totalStockOutCount++;
 
-    if (recentStockOut.length < 15) {
+    if (recentStockOut.length < DEFAULT_PAGE_SIZE) {
       recentStockOut.push({
         date: formatSheetDate_(r[0]),
         time: formatSheetTime_(r[1]),
@@ -517,12 +620,12 @@ function buildInitDataFromSheets_(ss) {
 function handleGetStockHistory_(payload) {
   const historyType = String(payload.historyType || 'in').trim().toLowerCase();
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
-  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || 15));
+  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE));
   const search = String(payload.search || '').trim().toLowerCase();
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
-  const prodAll = productsSheet.getDataRange().getValues();
+  const prodAll = readSheetValues_(productsSheet);
   const productMap = {};
 
   for (let i = 1; i < prodAll.length; i++) {
@@ -689,7 +792,7 @@ function handleSaveProduct_(payload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSchemasFast_(ss, false);
   const sheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
-  const allRows = sheet.getDataRange().getValues();
+  const allRows = readSheetValues_(sheet);
 
   if (productIdInput) {
     for (let i = 1; i < allRows.length; i++) {
@@ -701,7 +804,7 @@ function handleSaveProduct_(payload) {
           success: true,
           message: 'อัปเดตข้อมูลสินค้า ' + productIdInput + ' เรียบร้อยแล้ว',
           product_id: productIdInput,
-          initData: buildInitDataFromSheets_(ss),
+          initData: buildInitDataFromSheets_(ss, ['products']),
         };
       }
     }
@@ -729,7 +832,7 @@ function handleSaveProduct_(payload) {
     success: true,
     message: 'เพิ่มสินค้าใหม่ ' + nextId + ' (' + name + ') เรียบร้อยแล้ว',
     product_id: nextId,
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['products']),
   };
 }
 
@@ -751,7 +854,7 @@ function handleAddStockIn_(payload, authUser) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
-  const prodAll = productsSheet.getDataRange().getValues();
+  const prodAll = readSheetValues_(productsSheet);
   const productMap = {};
 
   for (let i = 1; i < prodAll.length; i++) {
@@ -819,7 +922,7 @@ function handleAddStockIn_(payload, authUser) {
       ' รายการ (รวม ' +
       totalUnits.toLocaleString('th-TH') +
       ' ชิ้น) เรียบร้อยแล้ว รอผู้ขายตรวจสอบยืนยัน',
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['stock_in']),
   };
 }
 
@@ -894,7 +997,7 @@ function handleVerifyStockIn_(payload, authUser) {
   return {
     success: true,
     message: 'ยืนยันรับสินค้าเข้าสต็อคเรียบร้อยแล้ว' + adjustedMsg,
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['stock_in']),
   };
 }
 
@@ -920,7 +1023,7 @@ function handleDeleteStockIn_(payload) {
   return {
     success: true,
     message: 'ลบรายการรอตรวจรับสต็อคเรียบร้อยแล้ว',
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['stock_in']),
   };
 }
 
@@ -949,7 +1052,7 @@ function handleAddStockOut_(payload, authUser) {
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
 
-  const prodAll = productsSheet.getDataRange().getValues();
+  const prodAll = readSheetValues_(productsSheet);
   const productMap = {};
   for (let i = 1; i < prodAll.length; i++) {
     const pid = String(prodAll[i][0] || '').trim();
@@ -1022,7 +1125,7 @@ function handleAddStockOut_(payload, authUser) {
       ' รายการ (รวม ' +
       totalUnits.toLocaleString('th-TH') +
       ' ชิ้น)',
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['stock_out']),
   };
 }
 
@@ -1040,15 +1143,15 @@ function handleSaveSale_(payload, authUser) {
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
 
-  const salesAll = salesSheet.getDataRange().getValues();
+  const salesAll = readSheetValues_(salesSheet);
   const stockMap = computeAvailableStockMapFromValues_(
-    stockInSheet.getDataRange().getValues(),
+    readSheetValues_(stockInSheet),
     salesAll,
-    stockOutSheet.getDataRange().getValues()
+    readSheetValues_(stockOutSheet)
   );
 
   const productInfoMap = {};
-  const prodAll = productsSheet.getDataRange().getValues();
+  const prodAll = readSheetValues_(productsSheet);
   for (let i = 1; i < prodAll.length; i++) {
     const r = prodAll[i];
     const pid = String(r[0] || '').trim();
@@ -1189,7 +1292,7 @@ function handleSaveSale_(payload, authUser) {
       itemCount: rowsToInsert.length,
       seller: seller,
     },
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['sales']),
   };
 }
 
@@ -1202,17 +1305,17 @@ function handleGetSalesBills_(payload) {
   const search = String(payload.search || '').trim().toLowerCase();
   const statusFilter = String(payload.statusFilter || 'ALL').trim();
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
-  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || 15));
+  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE));
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = salesSheet.getDataRange().getValues();
+  let salesAll = readSheetValues_(salesSheet);
   if (needsSalesMigrationInMemory_(salesAll)) {
     ensureSalesSchema_(salesSheet);
-    salesAll = salesSheet.getDataRange().getValues();
+    salesAll = readSheetValues_(salesSheet);
   }
 
   const productMap = buildProductLookupMap_(productsSheet);
@@ -1296,10 +1399,10 @@ function handleGetBillDetail_(payload) {
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = salesSheet.getDataRange().getValues();
+  let salesAll = readSheetValues_(salesSheet);
   if (needsSalesMigrationInMemory_(salesAll)) {
     ensureSalesSchema_(salesSheet);
-    salesAll = salesSheet.getDataRange().getValues();
+    salesAll = readSheetValues_(salesSheet);
   }
 
   const productMap = buildProductLookupMap_(productsSheet);
@@ -1338,10 +1441,10 @@ function handleUpdateSaleBill_(payload, authUser) {
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
   const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
 
-  let salesAll = salesSheet.getDataRange().getValues();
+  let salesAll = readSheetValues_(salesSheet);
   if (needsSalesMigrationInMemory_(salesAll)) {
     ensureSalesSchema_(salesSheet);
-    salesAll = salesSheet.getDataRange().getValues();
+    salesAll = readSheetValues_(salesSheet);
   }
 
   const billRowIndices = [];
@@ -1380,13 +1483,13 @@ function handleUpdateSaleBill_(payload, authUser) {
   }
 
   const stockMap = computeAvailableStockMapFromValues_(
-    stockInSheet.getDataRange().getValues(),
+    readSheetValues_(stockInSheet),
     salesAll,
-    stockOutSheet.getDataRange().getValues()
+    readSheetValues_(stockOutSheet)
   );
 
   const productInfoMap = {};
-  const prodAll = productsSheet.getDataRange().getValues();
+  const prodAll = readSheetValues_(productsSheet);
   for (let i = 1; i < prodAll.length; i++) {
     const r = prodAll[i];
     const pid = String(r[0] || '').trim();
@@ -1538,7 +1641,7 @@ function handleUpdateSaleBill_(payload, authUser) {
     success: true,
     message: 'แก้ไขบิล ' + billId + ' เรียบร้อยแล้ว (บันทึกผู้แก้ไข: ' + editedBy + ')',
     bill: updatedBill || null,
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['sales']),
   };
 }
 
@@ -1554,10 +1657,10 @@ function handleCancelSaleBill_(payload, authUser) {
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = salesSheet.getDataRange().getValues();
+  let salesAll = readSheetValues_(salesSheet);
   if (needsSalesMigrationInMemory_(salesAll)) {
     ensureSalesSchema_(salesSheet);
-    salesAll = salesSheet.getDataRange().getValues();
+    salesAll = readSheetValues_(salesSheet);
   }
 
   const targetRows = [];
@@ -1604,7 +1707,7 @@ function handleCancelSaleBill_(payload, authUser) {
     success: true,
     message: 'ยกเลิกบิล ' + billId + ' และคืนสต็อกสินค้าเรียบร้อยแล้ว',
     bill: updatedBill || null,
-    initData: buildInitDataFromSheets_(ss),
+    initData: buildInitDataFromSheets_(ss, ['sales']),
   };
 }
 
@@ -1617,17 +1720,17 @@ function handleGetSalesReport_(payload) {
   const endDate = String(payload.endDate || todayStr).trim();
   const exportAll = Boolean(payload.exportAll);
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
-  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || 20));
+  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE));
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = salesSheet.getDataRange().getValues();
+  let salesAll = readSheetValues_(salesSheet);
   if (needsSalesMigrationInMemory_(salesAll)) {
     ensureSalesSchema_(salesSheet);
-    salesAll = salesSheet.getDataRange().getValues();
+    salesAll = readSheetValues_(salesSheet);
   }
 
   const productMap = buildProductLookupMap_(productsSheet);
@@ -1719,7 +1822,7 @@ function handleGetSalesReport_(payload) {
 
 function buildProductLookupMap_(productsSheet) {
   const productMap = {};
-  const prodAll = productsSheet.getDataRange().getValues();
+  const prodAll = readSheetValues_(productsSheet);
   for (let i = 1; i < prodAll.length; i++) {
     const r = prodAll[i];
     const pid = String(r[0] || '').trim();
@@ -1893,6 +1996,7 @@ function needsSalesMigrationInMemory_(salesAll) {
 }
 
 function ensureSalesSchema_(salesSheet) {
+  invalidateSheetMemo_(['sales']);
   const headerRange = salesSheet.getRange(1, 1, 1, SALES_HEADERS.length);
   const currentHeaders = headerRange.getValues()[0];
   let needHeaderUpdate = false;
@@ -1984,9 +2088,9 @@ function forbiddenResponse_(userRole) {
 
 function computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet) {
   return computeAvailableStockMapFromValues_(
-    stockInSheet.getDataRange().getValues(),
-    salesSheet.getDataRange().getValues(),
-    stockOutSheet ? stockOutSheet.getDataRange().getValues() : []
+    readSheetValues_(stockInSheet),
+    readSheetValues_(salesSheet),
+    stockOutSheet ? readSheetValues_(stockOutSheet) : []
   );
 }
 
@@ -2047,6 +2151,7 @@ function ensureStockOutSheet_(ss) {
 }
 
 function ensureStockInSchema_(stockInSheet) {
+  invalidateSheetMemo_(['stock_in']);
   const headerRange = stockInSheet.getRange(1, 1, 1, STOCK_IN_HEADERS.length);
   const currentHeaders = headerRange.getValues()[0];
   let needHeaderUpdate = false;
@@ -2092,7 +2197,7 @@ function ensureStockInSchema_(stockInSheet) {
 }
 
 function findStockInRowById_(stockInSheet, recordId) {
-  const allRows = stockInSheet.getDataRange().getValues();
+  const allRows = readSheetValues_(stockInSheet);
   for (let i = 1; i < allRows.length; i++) {
     const rowId = String(allRows[i][11] || '').trim() || 'ROW_' + (i + 1);
     if (rowId === recordId) {
@@ -2152,6 +2257,7 @@ function getRequiredSheet_(name, ss) {
 }
 
 function ensureProductsSchema_(productsSheet) {
+  invalidateSheetMemo_(['products']);
   const lastRow = productsSheet.getLastRow();
   if (lastRow < 1) {
     productsSheet
