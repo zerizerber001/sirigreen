@@ -9,6 +9,7 @@ import {
   Boxes,
   PackageMinus,
   FileSpreadsheet,
+  Store,
   Leaf,
   X,
 } from 'lucide-react';
@@ -74,6 +75,12 @@ export const MENU_ITEMS = [
     id: 'sales-report',
     label: '9. รายงานการขาย',
     icon: FileSpreadsheet,
+    roles: ['admin'],
+  },
+  {
+    id: 'branch-management',
+    label: '10. จัดการสาขาและผู้ใช้',
+    icon: Store,
     roles: ['admin'],
   },
 ];

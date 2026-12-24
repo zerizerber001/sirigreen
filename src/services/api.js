@@ -6,6 +6,8 @@ export const APPS_SCRIPT_URL =
 
 const AUTH_TOKEN_KEY = 'auth_token';
 const USER_INFO_KEY = 'user_info';
+const ALLOWED_BRANCHES_KEY = 'allowed_branches';
+const ACTIVE_BRANCH_KEY = 'active_branch';
 
 let unauthorizedHandler = null;
 
@@ -19,31 +21,73 @@ export function getStoredSession() {
   if (!token || !rawUser) return null;
   try {
     const user = JSON.parse(rawUser);
-    return { token, user };
+    const branches = JSON.parse(
+      sessionStorage.getItem(ALLOWED_BRANCHES_KEY) || '[]'
+    );
+    const activeBranch = JSON.parse(
+      sessionStorage.getItem(ACTIVE_BRANCH_KEY) || 'null'
+    );
+    return {
+      token,
+      user,
+      branches: Array.isArray(branches) ? branches : [],
+      activeBranch: activeBranch || null,
+    };
   } catch {
     clearStoredSession();
     return null;
   }
 }
 
-export function saveStoredSession(token, user) {
+export function saveStoredSession(token, user, branches = [], activeBranch = null) {
   sessionStorage.setItem(AUTH_TOKEN_KEY, token);
   sessionStorage.setItem(USER_INFO_KEY, JSON.stringify(user));
+  sessionStorage.setItem(ALLOWED_BRANCHES_KEY, JSON.stringify(branches || []));
+  if (activeBranch) {
+    sessionStorage.setItem(ACTIVE_BRANCH_KEY, JSON.stringify(activeBranch));
+  } else {
+    sessionStorage.removeItem(ACTIVE_BRANCH_KEY);
+  }
+}
+
+export function saveStoredBranches(branches = []) {
+  sessionStorage.setItem(ALLOWED_BRANCHES_KEY, JSON.stringify(branches || []));
+}
+
+export function saveStoredActiveBranch(branch) {
+  if (branch) {
+    sessionStorage.setItem(ACTIVE_BRANCH_KEY, JSON.stringify(branch));
+  } else {
+    sessionStorage.removeItem(ACTIVE_BRANCH_KEY);
+  }
+}
+
+export function getStoredActiveBranch() {
+  try {
+    return JSON.parse(sessionStorage.getItem(ACTIVE_BRANCH_KEY) || 'null');
+  } catch {
+    return null;
+  }
 }
 
 export function clearStoredSession() {
   sessionStorage.removeItem(AUTH_TOKEN_KEY);
   sessionStorage.removeItem(USER_INFO_KEY);
+  sessionStorage.removeItem(ALLOWED_BRANCHES_KEY);
+  sessionStorage.removeItem(ACTIVE_BRANCH_KEY);
 }
 
 /**
  * ส่งคำสั่งแบบ POST ไปยัง Google Apps Script
- * - ใช้ Content-Type: text/plain;charset=utf-8 เพื่อป้องกัน CORS Preflight
- * - แนบ token จาก sessionStorage อัตโนมัติทุกคำสั่ง
- * - หากได้รับ code === "UNAUTHORIZED" จะล้าง session และเด้งกลับหน้า Login ทันที
+ * - แนบ token และ branch_id ของสาขาที่กำลังเลือกทำงานอัตโนมัติทุกคำสั่ง
  */
 export async function callApi(action, payload = {}) {
   const token = sessionStorage.getItem(AUTH_TOKEN_KEY) || '';
+  const activeBranch = getStoredActiveBranch();
+  const branch_id =
+    payload.branch_id !== undefined
+      ? payload.branch_id
+      : activeBranch?.branch_id || '';
 
   const response = await fetch(APPS_SCRIPT_URL, {
     method: 'POST',
@@ -51,6 +95,7 @@ export async function callApi(action, payload = {}) {
       'Content-Type': 'text/plain;charset=utf-8',
     },
     body: JSON.stringify({
+      branch_id,
       ...payload,
       action,
       token,
@@ -66,9 +111,13 @@ export async function callApi(action, payload = {}) {
   if (result && result.code === 'UNAUTHORIZED') {
     clearStoredSession();
     if (typeof unauthorizedHandler === 'function') {
-      unauthorizedHandler(result.message || 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+      unauthorizedHandler(
+        result.message || 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่'
+      );
     }
-    const err = new Error(result.message || 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+    const err = new Error(
+      result.message || 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่'
+    );
     err.code = 'UNAUTHORIZED';
     throw err;
   }
@@ -78,9 +127,18 @@ export async function callApi(action, payload = {}) {
 
 export const api = {
   login: (username, password) => callApi('login', { username, password }),
-  getInitData: (forceSchemaCheck = false) =>
-    callApi('get_init_data', { forceSchemaCheck }),
+  getMyBranches: () => callApi('get_my_branches'),
+  getBranchManagement: () => callApi('get_branch_management'),
+  saveBranch: (data) => callApi('save_branch', data),
+  saveUserAccount: (data) => callApi('save_user_account', data),
+  getInitData: (forceSchemaCheck = false, branch_id) =>
+    callApi('get_init_data', {
+      forceSchemaCheck,
+      ...(branch_id ? { branch_id } : {}),
+    }),
   saveProduct: (product) => callApi('save_product', product),
+  copyBranchProducts: (source_branch_id) =>
+    callApi('copy_branch_products', { source_branch_id }),
   addStockIn: (data) => callApi('add_stock_in', data),
   verifyStockIn: (data) => callApi('verify_stock_in', data),
   deleteStockIn: (record_id) => callApi('delete_stock_in', { record_id }),

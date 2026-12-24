@@ -233,10 +233,10 @@ export default function DashboardPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && todaySales.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={8} className="px-5 py-10 text-center text-slate-400">
-                    กำลังโหลดข้อมูล...
+                    กำลังโหลดข้อมูลสาขา...
                   </td>
                 </tr>
               ) : todaySales.length === 0 ? (

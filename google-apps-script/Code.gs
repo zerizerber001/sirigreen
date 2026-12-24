@@ -1,26 +1,108 @@
 /**
  * ============================================================================
- * Sirigreen POS & Stock Management System - Google Apps Script Backend
+ * Sirigreen Multi-Branch POS & Stock Management - Google Apps Script Backend
  * ============================================================================
- * โครงสร้างฐานข้อมูล Google Sheets (5 แท็บ):
- * 1. users     : username | password_hash | name | role (admin / sale / pack) | status
- * 2. products  : product_id | name | type | price | status | total_in | total_sold | stock | total_out
- * 3. stock_in  : date | time | product_id | qty | note | recorded_by | status | original_qty | verified_by | verified_at | verify_note | record_id
- * 4. sales     : date | time | product_id | qty | unit_price | total_price | seller | discount | bill_id | status | edited_by | edited_at
- * 5. stock_out : date | time | product_id | qty | reason | note | recorded_by
+ * โครงสร้างฐานข้อมูล Google Sheets (6 แท็บ - แยกสินค้า สต็อค และการขายตามสาขา):
+ * 1. branches  : branch_id | name | note | status
+ * 2. users     : username | password_hash | name | role (admin / sale / pack) | status | branch_ids
+ * 3. products  : product_id | branch_id | name | type | price | status | total_in | total_sold | stock | total_out
+ * 4. stock_in  : date | time | branch_id | product_id | qty | note | recorded_by | status | original_qty | verified_by | verified_at | verify_note | record_id
+ * 5. sales     : date | time | branch_id | product_id | qty | unit_price | total_price | seller | discount | bill_id | status | edited_by | edited_at
+ * 6. stock_out : date | time | branch_id | product_id | qty | reason | note | recorded_by
  */
 
 const TIMEZONE = 'Asia/Bangkok';
 const TOKEN_TTL_SECONDS = 21600; // 6 ชั่วโมง
-const SCHEMA_CACHE_KEY = 'SIRIGREEN_SCHEMA_READY_V7';
-const INIT_CACHE_KEY = 'SIRIGREEN_INIT_DATA_V1';
-const INIT_CACHE_TTL_SECONDS = 300; // แคชข้อมูลหน้าหลัก 5 นาที (ถูกรีเฟรชอัตโนมัติทุกครั้งที่มีการบันทึก)
+const SCHEMA_CACHE_KEY = 'SIRIGREEN_MB_SCHEMA_V1';
+const INIT_CACHE_PREFIX = 'SIRIGREEN_MB_INIT_V1_';
+const INIT_CACHE_TTL_SECONDS = 300; // 5 นาที (แยกแคชรายสาขา)
 const DEFAULT_PAGE_SIZE = 10;
 
-/**
- * Request-scoped memo: อ่านแต่ละชีตจาก Google Sheets เพียงครั้งเดียวต่อ 1 คำสั่ง
- * (ลดจำนวน RPC ที่ช้าที่สุดของ Apps Script ลงเหลือ 1/3 – 1/5)
- */
+const SHEETS = {
+  BRANCHES: 'branches',
+  USERS: 'users',
+  PRODUCTS: 'products',
+  STOCK_IN: 'stock_in',
+  SALES: 'sales',
+  STOCK_OUT: 'stock_out',
+};
+
+const BRANCH_HEADERS = ['branch_id', 'name', 'note', 'status'];
+
+const USER_HEADERS = [
+  'username',
+  'password_hash',
+  'name',
+  'role',
+  'status',
+  'branch_ids',
+];
+
+const PRODUCT_HEADERS = [
+  'product_id',
+  'branch_id',
+  'name',
+  'type',
+  'price',
+  'status',
+  'total_in',
+  'total_sold',
+  'stock',
+  'total_out',
+];
+
+const STOCK_IN_HEADERS = [
+  'date',
+  'time',
+  'branch_id',
+  'product_id',
+  'qty',
+  'note',
+  'recorded_by',
+  'status',
+  'original_qty',
+  'verified_by',
+  'verified_at',
+  'verify_note',
+  'record_id',
+];
+
+const SALES_HEADERS = [
+  'date',
+  'time',
+  'branch_id',
+  'product_id',
+  'qty',
+  'unit_price',
+  'total_price',
+  'seller',
+  'discount',
+  'bill_id',
+  'status',
+  'edited_by',
+  'edited_at',
+];
+
+const STOCK_OUT_HEADERS = [
+  'date',
+  'time',
+  'branch_id',
+  'product_id',
+  'qty',
+  'reason',
+  'note',
+  'recorded_by',
+];
+
+// สูตรคำนวณสต็อกในชีต products (คอลัมน์ G, H, I, J) แยกตามรหัสสินค้าและสาขา
+const FORMULA_TOTAL_IN =
+  '=MAP(A2:A, B2:B, LAMBDA(id, br, IF(id="", "", SUMIFS(stock_in!E2:E, stock_in!D2:D, id, stock_in!C2:C, br, stock_in!H2:H, "verified"))))';
+const FORMULA_TOTAL_SOLD =
+  '=MAP(A2:A, B2:B, LAMBDA(id, br, IF(id="", "", SUMIFS(sales!E2:E, sales!D2:D, id, sales!C2:C, br, sales!K2:K, "completed"))))';
+const FORMULA_STOCK_BAL = '=ARRAYFORMULA(IF(A2:A="","",G2:G-H2:H-J2:J))';
+const FORMULA_TOTAL_OUT =
+  '=MAP(A2:A, B2:B, LAMBDA(id, br, IF(id="", "", SUMIFS(stock_out!E2:E, stock_out!D2:D, id, stock_out!C2:C, br))))';
+
 let REQ_SHEET_MEMO_ = {};
 
 function readSheetValues_(sheet) {
@@ -41,14 +123,13 @@ function invalidateSheetMemo_(names) {
   });
 }
 
-/**
- * Cross-request cache (CacheService + gzip + แบ่ง chunk) เก็บผลลัพธ์ initData ไว้ตอบทันทีโดยไม่ต้องอ่านชีต
- */
 function putChunkedCache_(key, obj, ttlSeconds) {
   try {
     const cache = CacheService.getScriptCache();
     const json = JSON.stringify(obj);
-    const gz = Utilities.gzip(Utilities.newBlob(json, 'application/json', 'd.json'));
+    const gz = Utilities.gzip(
+      Utilities.newBlob(json, 'application/json', 'd.json')
+    );
     const b64 = Utilities.base64Encode(gz.getBytes());
     const size = 90000;
     const n = Math.ceil(b64.length / size);
@@ -60,7 +141,7 @@ function putChunkedCache_(key, obj, ttlSeconds) {
     map[key + '_meta'] = String(n);
     cache.putAll(map, ttlSeconds);
   } catch (e) {
-    // แคชล้มเหลวได้ ไม่กระทบการทำงานหลัก
+    // ignore cache error
   }
 }
 
@@ -90,81 +171,25 @@ function getChunkedCache_(key) {
   }
 }
 
-const SHEETS = {
-  USERS: 'users',
-  PRODUCTS: 'products',
-  STOCK_IN: 'stock_in',
-  SALES: 'sales',
-  STOCK_OUT: 'stock_out',
-};
-
-const STOCK_IN_HEADERS = [
-  'date',
-  'time',
-  'product_id',
-  'qty',
-  'note',
-  'recorded_by',
-  'status',
-  'original_qty',
-  'verified_by',
-  'verified_at',
-  'verify_note',
-  'record_id',
-];
-
-const SALES_HEADERS = [
-  'date',
-  'time',
-  'product_id',
-  'qty',
-  'unit_price',
-  'total_price',
-  'seller',
-  'discount',
-  'bill_id',
-  'status',
-  'edited_by',
-  'edited_at',
-];
-
-const STOCK_OUT_HEADERS = [
-  'date',
-  'time',
-  'product_id',
-  'qty',
-  'reason',
-  'note',
-  'recorded_by',
-];
-
-const PRODUCT_HEADERS = [
-  'product_id',
-  'name',
-  'type',
-  'price',
-  'status',
-  'total_in',
-  'total_sold',
-  'stock',
-  'total_out',
-];
-
-const VERIFIED_TOTAL_IN_FORMULA =
-  '=MAP(A2:A, LAMBDA(id, IF(id="", "", SUMIFS(stock_in!D2:D, stock_in!C2:C, id, stock_in!G2:G, "verified"))))';
-const COMPLETED_TOTAL_SOLD_FORMULA =
-  '=MAP(A2:A, LAMBDA(id, IF(id="", "", SUMIFS(sales!D2:D, sales!C2:C, id, sales!J2:J, "completed"))))';
-const TOTAL_OUT_FORMULA =
-  '=ARRAYFORMULA(IF(A2:A="","",SUMIF(stock_out!C2:C, A2:A, stock_out!D2:D)))';
-const STOCK_BALANCE_FORMULA =
-  '=ARRAYFORMULA(IF(A2:A="","",F2:F-G2:G-I2:I))';
+function clearBranchInitCache_(branchId) {
+  try {
+    if (!branchId) return;
+    CacheService.getScriptCache().remove(INIT_CACHE_PREFIX + branchId + '_meta');
+  } catch (e) {
+    // ignore
+  }
+}
 
 function doGet() {
   return jsonResponse_({
     success: true,
-    service: 'Sirigreen POS & Stock API (Paginated & Bill Audit)',
+    service: 'Sirigreen Multi-Branch POS & Stock API',
     status: 'online',
-    timestamp: Utilities.formatDate(new Date(), TIMEZONE, "yyyy-MM-dd'T'HH:mm:ssXXX"),
+    timestamp: Utilities.formatDate(
+      new Date(),
+      TIMEZONE,
+      "yyyy-MM-dd'T'HH:mm:ssXXX"
+    ),
   });
 }
 
@@ -172,7 +197,10 @@ function doPost(e) {
   REQ_SHEET_MEMO_ = {};
   try {
     if (!e || !e.postData || !e.postData.contents) {
-      return jsonResponse_({ success: false, message: 'ไม่พบข้อมูลคำสั่ง (Empty payload)' });
+      return jsonResponse_({
+        success: false,
+        message: 'ไม่พบข้อมูลคำสั่ง (Empty payload)',
+      });
     }
 
     const payload = JSON.parse(e.postData.contents);
@@ -183,16 +211,7 @@ function doPost(e) {
     }
 
     if (action === 'login') {
-      const loginRes = handleLogin_(payload);
-      // แนบข้อมูลหน้าหลักไปกับการล็อกอินเลย (ลดการรอ 1 รอบการเชื่อมต่อหลังเข้าสู่ระบบ)
-      if (loginRes && loginRes.success) {
-        try {
-          loginRes.initData = handleGetInitData_(false);
-        } catch (initErr) {
-          // หากดึงข้อมูลไม่สำเร็จ ให้หน้าเว็บไปดึงเองต่อ
-        }
-      }
-      return jsonResponse_(loginRes);
+      return jsonResponse_(handleLogin_(payload));
     }
 
     const authUser = verifyToken_(payload.token);
@@ -204,83 +223,181 @@ function doPost(e) {
       });
     }
 
-    const userRole = normalizeRole_(authUser.role);
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    ensureSchemasFast_(ss, Boolean(payload.forceSchemaCheck));
+    const userContext = getLiveUserContext_(ss, authUser.username);
+    if (!userContext || userContext.status !== 'active') {
+      return jsonResponse_({
+        success: false,
+        code: 'UNAUTHORIZED',
+        message: 'บัญชีผู้ใช้นี้ถูกปิดการใช้งานหรือไม่พบในระบบ',
+      });
+    }
+
+    const userRole = userContext.role;
+
+    // กลุ่มคำสั่งจัดการสาขาและผูกผู้ใช้ (เฉพาะ Admin)
+    if (action === 'get_branch_management') {
+      if (!hasRole_(userRole, ['admin'])) {
+        return jsonResponse_(forbiddenResponse_(userRole));
+      }
+      return jsonResponse_(handleGetBranchManagement_(ss));
+    }
+
+    if (action === 'save_branch') {
+      if (!hasRole_(userRole, ['admin'])) {
+        return jsonResponse_(forbiddenResponse_(userRole));
+      }
+      return jsonResponse_(
+        withScriptLock_(() => handleSaveBranch_(ss, payload))
+      );
+    }
+
+    if (action === 'save_user_account') {
+      if (!hasRole_(userRole, ['admin'])) {
+        return jsonResponse_(forbiddenResponse_(userRole));
+      }
+      return jsonResponse_(
+        withScriptLock_(() => handleSaveUserAccount_(ss, payload, userContext))
+      );
+    }
+
+    if (action === 'get_my_branches') {
+      return jsonResponse_({
+        success: true,
+        branches: userContext.allowedBranches,
+      });
+    }
+
+    // คำสั่งปฏิบัติงานหน้าร้านทั้งหมด ต้องระบุ branch_id และตรวจสอบสิทธิ์สาขาของผู้ใช้เสมอ
+    const branchId = String(payload.branch_id || '').trim();
+    const branchCheck = verifyUserBranchAccess_(userContext, branchId);
+    if (!branchCheck.allowed) {
+      return jsonResponse_({
+        success: false,
+        code: 'FORBIDDEN_BRANCH',
+        message: branchCheck.message,
+      });
+    }
 
     switch (action) {
       case 'get_init_data':
-        return jsonResponse_(handleGetInitData_(Boolean(payload.forceSchemaCheck)));
+        return jsonResponse_(
+          handleGetInitData_(
+            ss,
+            branchId,
+            userContext.allowedBranches,
+            Boolean(payload.forceSchemaCheck)
+          )
+        );
 
       case 'save_product':
         if (!hasRole_(userRole, ['admin', 'pack'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleSaveProduct_(payload)));
+        return jsonResponse_(
+          withScriptLock_(() => handleSaveProduct_(ss, branchId, payload))
+        );
+
+      case 'copy_branch_products':
+        if (!hasRole_(userRole, ['admin'])) {
+          return jsonResponse_(forbiddenResponse_(userRole));
+        }
+        return jsonResponse_(
+          withScriptLock_(() => handleCopyBranchProducts_(ss, branchId, payload))
+        );
 
       case 'add_stock_in':
         if (!hasRole_(userRole, ['admin', 'pack'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleAddStockIn_(payload, authUser)));
+        return jsonResponse_(
+          withScriptLock_(() =>
+            handleAddStockIn_(ss, branchId, payload, userContext)
+          )
+        );
 
       case 'verify_stock_in':
         if (!hasRole_(userRole, ['admin', 'sale'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleVerifyStockIn_(payload, authUser)));
+        return jsonResponse_(
+          withScriptLock_(() =>
+            handleVerifyStockIn_(ss, branchId, payload, userContext)
+          )
+        );
 
       case 'delete_stock_in':
         if (!hasRole_(userRole, ['admin', 'sale'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleDeleteStockIn_(payload)));
+        return jsonResponse_(
+          withScriptLock_(() => handleDeleteStockIn_(ss, branchId, payload))
+        );
 
       case 'save_sale':
         if (!hasRole_(userRole, ['admin', 'sale'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleSaveSale_(payload, authUser)));
+        return jsonResponse_(
+          withScriptLock_(() =>
+            handleSaveSale_(ss, branchId, payload, userContext)
+          )
+        );
 
       case 'get_sales_bills':
         if (!hasRole_(userRole, ['admin', 'sale'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(handleGetSalesBills_(payload));
+        return jsonResponse_(handleGetSalesBills_(ss, branchId, payload));
 
       case 'get_bill_detail':
         if (!hasRole_(userRole, ['admin', 'sale'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(handleGetBillDetail_(payload));
+        return jsonResponse_(handleGetBillDetail_(ss, branchId, payload));
 
       case 'update_sale_bill':
         if (!hasRole_(userRole, ['admin'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleUpdateSaleBill_(payload, authUser)));
+        return jsonResponse_(
+          withScriptLock_(() =>
+            handleUpdateSaleBill_(ss, branchId, payload, userContext)
+          )
+        );
 
       case 'cancel_sale_bill':
         if (!hasRole_(userRole, ['admin'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleCancelSaleBill_(payload, authUser)));
+        return jsonResponse_(
+          withScriptLock_(() =>
+            handleCancelSaleBill_(ss, branchId, payload, userContext)
+          )
+        );
 
       case 'add_stock_out':
         if (!hasRole_(userRole, ['admin'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(withScriptLock_(() => handleAddStockOut_(payload, authUser)));
+        return jsonResponse_(
+          withScriptLock_(() =>
+            handleAddStockOut_(ss, branchId, payload, userContext)
+          )
+        );
 
       case 'get_stock_history':
         if (payload.historyType === 'out' && !hasRole_(userRole, ['admin'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(handleGetStockHistory_(payload));
+        return jsonResponse_(handleGetStockHistory_(ss, branchId, payload));
 
       case 'get_sales_report':
         if (!hasRole_(userRole, ['admin'])) {
           return jsonResponse_(forbiddenResponse_(userRole));
         }
-        return jsonResponse_(handleGetSalesReport_(payload));
+        return jsonResponse_(handleGetSalesReport_(ss, branchId, payload));
 
       default:
         return jsonResponse_({
@@ -291,13 +408,14 @@ function doPost(e) {
   } catch (err) {
     return jsonResponse_({
       success: false,
-      message: err && err.message ? err.message : 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์',
+      message:
+        err && err.message ? err.message : 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์',
     });
   }
 }
 
 /* ============================================================================
- * Action Handlers
+ * Authentication & User-Branch Access Control
  * ========================================================================== */
 
 function handleLogin_(payload) {
@@ -305,11 +423,17 @@ function handleLogin_(payload) {
   const passwordInput = String(payload.password || '');
 
   if (!usernameInput || !passwordInput) {
-    return { success: false, message: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วน' };
+    return {
+      success: false,
+      message: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วน',
+    };
   }
 
-  const sheet = getRequiredSheet_(SHEETS.USERS);
-  const allValues = readSheetValues_(sheet);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureSchemasFast_(ss, false);
+
+  const usersSheet = getRequiredSheet_(SHEETS.USERS, ss);
+  const allValues = readSheetValues_(usersSheet);
   const inputHash = sha256Hex_(passwordInput);
 
   for (let i = 1; i < allValues.length; i++) {
@@ -325,91 +449,406 @@ function handleLogin_(payload) {
         return { success: false, message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
       }
       if (status !== 'active') {
-        return { success: false, message: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน (inactive)' };
+        return {
+          success: false,
+          message: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งาน (inactive)',
+        };
       }
 
-      const user = {
-        username: username,
-        name: String(rawName || username).trim(),
-        role: normalizeRole_(rawRole),
+      const userContext = getLiveUserContext_(ss, username);
+      if (
+        userContext.role !== 'admin' &&
+        userContext.allowedBranches.length === 0
+      ) {
+        return {
+          success: false,
+          message:
+            'บัญชีนี้ยังไม่ได้ผูกกับสาขาที่เปิดใช้งาน กรุณาให้ผู้ดูแลระบบ (Admin) ผูกสาขาให้ก่อน',
+        };
+      }
+
+      const userObj = {
+        username: userContext.username,
+        name: userContext.name,
+        role: userContext.role,
+        branch_ids: userContext.branchIds,
       };
 
       const token = Utilities.getUuid();
       CacheService.getScriptCache().put(
         'AUTH_' + token,
-        JSON.stringify(user),
+        JSON.stringify({
+          username: userObj.username,
+          name: userObj.name,
+          role: userObj.role,
+        }),
         TOKEN_TTL_SECONDS
       );
 
-      return { success: true, token: token, user: user };
+      const response = {
+        success: true,
+        token: token,
+        user: userObj,
+        branches: userContext.allowedBranches,
+      };
+
+      // หากผู้ใช้มีแค่ 1 สาขา แนบ initData ของสาขานั้นไปพร้อม Login ทันที (ไม่ต้องรอโหลดซ้ำ)
+      if (userContext.allowedBranches.length === 1) {
+        try {
+          const singleBranchId = userContext.allowedBranches[0].branch_id;
+          response.autoBranch = userContext.allowedBranches[0];
+          response.initData = handleGetInitData_(
+            ss,
+            singleBranchId,
+            userContext.allowedBranches,
+            false
+          );
+        } catch (e) {
+          // fallback ให้หน้าเว็บดึงต่อเองได้
+        }
+      }
+
+      return response;
     }
   }
 
   return { success: false, message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
 }
 
-function handleGetInitData_(forceRefresh) {
-  const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
+function getAllBranchesList_(ss) {
+  const branchesSheet = ensureBranchesSheet_(ss);
+  const rows = readSheetValues_(branchesSheet);
+  const list = [];
 
-  // Cache Hit: ตอบกลับทันทีโดยไม่ต้องอ่านชีตเลย (ปุ่มรีเฟรชบังคับดึงใหม่จากชีต)
+  for (let i = 1; i < rows.length; i++) {
+    const bid = String(rows[i][0] || '').trim();
+    if (!bid) continue;
+    list.push({
+      branch_id: bid,
+      name: String(rows[i][1] || bid).trim(),
+      note: String(rows[i][2] || '').trim(),
+      status:
+        String(rows[i][3] || 'active').trim().toLowerCase() === 'inactive'
+          ? 'inactive'
+          : 'active',
+    });
+  }
+  return list;
+}
+
+function parseBranchIds_(rawStr) {
+  return String(rawStr || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function getLiveUserContext_(ss, usernameTarget) {
+  const usersSheet = getRequiredSheet_(SHEETS.USERS, ss);
+  const allUsers = readSheetValues_(usersSheet);
+  const allBranches = getAllBranchesList_(ss);
+  const activeBranches = allBranches.filter((b) => b.status === 'active');
+
+  for (let i = 1; i < allUsers.length; i++) {
+    const r = allUsers[i];
+    const uname = String(r[0] || '').trim();
+    if (!uname) continue;
+
+    if (uname.toLowerCase() === String(usernameTarget || '').trim().toLowerCase()) {
+      const role = normalizeRole_(r[3]);
+      const status =
+        String(r[4] || 'active').trim().toLowerCase() === 'inactive'
+          ? 'inactive'
+          : 'active';
+      const assignedIds = parseBranchIds_(r[5]);
+
+      // Admin เข้าทำงานได้ทุกสาขาที่เปิดใช้งาน ส่วน role อื่นเห็นเฉพาะสาขาที่ผูกไว้และ active
+      const allowedBranches =
+        role === 'admin'
+          ? activeBranches
+          : activeBranches.filter((b) => assignedIds.indexOf(b.branch_id) !== -1);
+
+      return {
+        username: uname,
+        name: String(r[2] || uname).trim(),
+        role: role,
+        status: status,
+        branchIds: assignedIds,
+        allowedBranches: allowedBranches,
+      };
+    }
+  }
+  return null;
+}
+
+function verifyUserBranchAccess_(userContext, branchId) {
+  if (!branchId) {
+    return { allowed: false, message: 'กรุณาเลือกสาขาที่ต้องการทำงานก่อน' };
+  }
+  const found = userContext.allowedBranches.find(
+    (b) => b.branch_id === branchId
+  );
+  if (!found) {
+    return {
+      allowed: false,
+      message: 'คุณไม่มีสิทธิ์เข้าถึงสาขา ' + branchId + ' หรือสาขานี้ถูกปิดใช้งาน',
+    };
+  }
+  return { allowed: true, branch: found };
+}
+
+/* ============================================================================
+ * Branch Management & User-Branch Assignment (Admin Only)
+ * ========================================================================== */
+
+function handleGetBranchManagement_(ss) {
+  const branches = getAllBranchesList_(ss);
+  const usersSheet = getRequiredSheet_(SHEETS.USERS, ss);
+  const userRows = readSheetValues_(usersSheet);
+  const users = [];
+
+  for (let i = 1; i < userRows.length; i++) {
+    const r = userRows[i];
+    const username = String(r[0] || '').trim();
+    if (!username) continue;
+    users.push({
+      username: username,
+      name: String(r[2] || username).trim(),
+      role: normalizeRole_(r[3]),
+      status:
+        String(r[4] || 'active').trim().toLowerCase() === 'inactive'
+          ? 'inactive'
+          : 'active',
+      branch_ids: parseBranchIds_(r[5]),
+    });
+  }
+
+  return {
+    success: true,
+    branches: branches,
+    users: users,
+  };
+}
+
+function handleSaveBranch_(ss, payload) {
+  const branchIdInput = String(payload.branch_id || '').trim();
+  const name = String(payload.name || '').trim();
+  const note = String(payload.note || '').trim();
+  const status =
+    String(payload.status || 'active').trim().toLowerCase() === 'inactive'
+      ? 'inactive'
+      : 'active';
+
+  if (!name) {
+    return { success: false, message: 'กรุณาระบุชื่อสาขา' };
+  }
+
+  const sheet = ensureBranchesSheet_(ss);
+  const allRows = readSheetValues_(sheet);
+
+  // ป้องกันการปิดสาขาที่เปิดใช้งานอยู่เป็นสาขาสุดท้าย
+  if (branchIdInput && status === 'inactive') {
+    const activeOthers = allRows.slice(1).filter((r) => {
+      const bid = String(r[0] || '').trim();
+      const st = String(r[3] || 'active').trim().toLowerCase();
+      return bid && bid !== branchIdInput && st !== 'inactive';
+    });
+    if (activeOthers.length === 0) {
+      return {
+        success: false,
+        message: 'ต้องมีสาขาที่เปิดใช้งาน (active) อย่างน้อย 1 สาขาในระบบ',
+      };
+    }
+  }
+
+  if (branchIdInput) {
+    for (let i = 1; i < allRows.length; i++) {
+      if (String(allRows[i][0] || '').trim() === branchIdInput) {
+        sheet
+          .getRange(i + 1, 1, 1, 4)
+          .setValues([[branchIdInput, name, note, status]]);
+        invalidateSheetMemo_([SHEETS.BRANCHES]);
+        clearBranchInitCache_(branchIdInput);
+        return {
+          success: true,
+          message: 'อัปเดตข้อมูลสาขา ' + branchIdInput + ' เรียบร้อยแล้ว',
+          managementData: handleGetBranchManagement_(ss),
+        };
+      }
+    }
+    return { success: false, message: 'ไม่พบรหัสสาขา ' + branchIdInput };
+  }
+
+  let maxNum = 0;
+  let insertRow = 2;
+  for (let i = 1; i < allRows.length; i++) {
+    const bid = String(allRows[i][0] || '').trim();
+    if (bid) {
+      insertRow = i + 2;
+      const match = bid.match(/^BR(\d+)$/i);
+      if (match) {
+        const n = parseInt(match[1], 10);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+  }
+
+  const nextId = 'BR' + Utilities.formatString('%02d', maxNum + 1);
+  sheet.getRange(insertRow, 1, 1, 4).setValues([[nextId, name, note, status]]);
+  invalidateSheetMemo_([SHEETS.BRANCHES]);
+
+  return {
+    success: true,
+    message: 'เพิ่มสาขาใหม่ ' + nextId + ' (' + name + ') เรียบร้อยแล้ว',
+    branch_id: nextId,
+    managementData: handleGetBranchManagement_(ss),
+  };
+}
+
+function handleSaveUserAccount_(ss, payload, currentAdmin) {
+  const isNew = Boolean(payload.is_new);
+  const username = String(payload.username || '').trim();
+  const password = String(payload.password || '');
+  const name = String(payload.name || '').trim();
+  const role = normalizeRole_(payload.role);
+  const status =
+    String(payload.status || 'active').trim().toLowerCase() === 'inactive'
+      ? 'inactive'
+      : 'active';
+  const branchIdsArr = Array.isArray(payload.branch_ids)
+    ? payload.branch_ids.map((s) => String(s || '').trim()).filter(Boolean)
+    : parseBranchIds_(payload.branch_ids);
+
+  if (!username) return { success: false, message: 'กรุณาระบุชื่อผู้ใช้ (username)' };
+  if (!name) return { success: false, message: 'กรุณาระบุชื่อ-นามสกุลผู้ใช้งาน' };
+  if (role !== 'admin' && branchIdsArr.length === 0) {
+    return {
+      success: false,
+      message: 'กรุณาเลือกผูกสาขาอย่างน้อย 1 สาขาสำหรับพนักงานตำแหน่ง ' + role,
+    };
+  }
+
+  // ป้องกัน Admin เผลอระงับบัญชีตัวเองหรือลดสิทธิ์ตัวเองจนล็อกระบบ
+  if (
+    !isNew &&
+    username.toLowerCase() === currentAdmin.username.toLowerCase() &&
+    (status !== 'active' || role !== 'admin')
+  ) {
+    return {
+      success: false,
+      message: 'ไม่สามารถปิดการใช้งานหรือลดสิทธิ์บัญชี Admin ที่คุณกำลังล็อกอินอยู่ได้',
+    };
+  }
+
+  const usersSheet = getRequiredSheet_(SHEETS.USERS, ss);
+  const allRows = readSheetValues_(usersSheet);
+  const branchIdsStr = role === 'admin' ? '' : branchIdsArr.join(',');
+
+  let foundRowIdx = -1;
+  let existingHash = '';
+  for (let i = 1; i < allRows.length; i++) {
+    const u = String(allRows[i][0] || '').trim();
+    if (u && u.toLowerCase() === username.toLowerCase()) {
+      foundRowIdx = i + 1;
+      existingHash = String(allRows[i][1] || '').trim();
+      break;
+    }
+  }
+
+  if (isNew) {
+    if (foundRowIdx !== -1) {
+      return {
+        success: false,
+        message: 'มีชื่อผู้ใช้ "' + username + '" อยู่ในระบบแล้ว',
+      };
+    }
+    if (!password || password.length < 4) {
+      return {
+        success: false,
+        message: 'กรุณาตั้งรหัสผ่านสำหรับผู้ใช้ใหม่อย่างน้อย 4 ตัวอักษร',
+      };
+    }
+    const newRow = usersSheet.getLastRow() + 1;
+    usersSheet
+      .getRange(newRow, 1, 1, 6)
+      .setValues([
+        [username, sha256Hex_(password), name, role, status, branchIdsStr],
+      ]);
+    invalidateSheetMemo_([SHEETS.USERS]);
+
+    return {
+      success: true,
+      message: 'เพิ่มผู้ใช้งาน "' + name + '" เรียบร้อยแล้ว',
+      managementData: handleGetBranchManagement_(ss),
+    };
+  }
+
+  if (foundRowIdx === -1) {
+    return { success: false, message: 'ไม่พบบัญชีผู้ใช้ "' + username + '"' };
+  }
+
+  const finalHash = password ? sha256Hex_(password) : existingHash;
+  usersSheet
+    .getRange(foundRowIdx, 1, 1, 6)
+    .setValues([[username, finalHash, name, role, status, branchIdsStr]]);
+  invalidateSheetMemo_([SHEETS.USERS]);
+
+  return {
+    success: true,
+    message: 'บันทึกข้อมูลและสิทธิ์สาขาของ "' + name + '" เรียบร้อยแล้ว',
+    managementData: handleGetBranchManagement_(ss),
+  };
+}
+
+/* ============================================================================
+ * Branch-Scoped Init Data & Store Operations
+ * ========================================================================== */
+
+function handleGetInitData_(ss, branchId, allowedBranches, forceRefresh) {
+  const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
+  const cacheKey = INIT_CACHE_PREFIX + branchId;
+
   if (!forceRefresh) {
-    const cached = getChunkedCache_(INIT_CACHE_KEY);
+    const cached = getChunkedCache_(cacheKey);
     if (cached && cached.success && cached.today === todayStr) {
+      cached.branches = allowedBranches;
       return cached;
     }
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, forceRefresh);
-  return buildInitDataFromSheets_(ss);
+  const built = buildInitDataFromSheets_(ss, branchId);
+  built.branches = allowedBranches;
+  return built;
 }
 
-function buildInitDataFromSheets_(ss, dirtySheets) {
+function buildInitDataFromSheets_(ss, branchId, dirtySheets) {
   if (dirtySheets) invalidateSheetMemo_(dirtySheets);
-  const result = computeInitDataFromSheets_(ss);
-  putChunkedCache_(INIT_CACHE_KEY, result, INIT_CACHE_TTL_SECONDS);
+  const result = computeInitDataForBranch_(ss, branchId);
+  putChunkedCache_(INIT_CACHE_PREFIX + branchId, result, INIT_CACHE_TTL_SECONDS);
   return result;
 }
 
-function computeInitDataFromSheets_(ss) {
+function computeInitDataForBranch_(ss, branchId) {
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
-  const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
+  const stockOutSheet = getRequiredSheet_(SHEETS.STOCK_OUT, ss);
 
-  let productAll = readSheetValues_(productsSheet);
-  let stockInAll = readSheetValues_(stockInSheet);
-  let salesAll = readSheetValues_(salesSheet);
+  const productAll = readSheetValues_(productsSheet);
+  const stockInAll = readSheetValues_(stockInSheet);
+  const salesAll = readSheetValues_(salesSheet);
   const stockOutAll = readSheetValues_(stockOutSheet);
-
-  if (needsProductsMigrationInMemory_(productAll)) {
-    ensureProductsSchema_(productsSheet);
-    ensureProductFormulas_(productsSheet);
-    productAll = readSheetValues_(productsSheet);
-  }
-  if (needsStockInMigrationInMemory_(stockInAll)) {
-    ensureStockInSchema_(stockInSheet);
-    stockInAll = readSheetValues_(stockInSheet);
-  }
-  if (needsSalesMigrationInMemory_(salesAll)) {
-    ensureSalesSchema_(salesSheet);
-    salesAll = readSheetValues_(salesSheet);
-  }
-
-  const productRows = productAll.length > 1 ? productAll.slice(1) : [];
-  const stockInRows = stockInAll.length > 1 ? stockInAll.slice(1) : [];
-  const salesRows = salesAll.length > 1 ? salesAll.slice(1) : [];
-  const stockOutRows = stockOutAll.length > 1 ? stockOutAll.slice(1) : [];
 
   const verifiedInSumMap = {};
   const pendingInSumMap = {};
 
-  for (let i = 0; i < stockInRows.length; i++) {
-    const r = stockInRows[i];
-    const pid = String(r[2] || '').trim();
+  for (let i = 1; i < stockInAll.length; i++) {
+    const r = stockInAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
-    const qty = Number(r[3]) || 0;
-    const st = normalizeStockInStatus_(r[6]);
+    const qty = Number(r[4]) || 0;
+    const st = normalizeStockInStatus_(r[7]);
     if (st === 'verified') {
       verifiedInSumMap[pid] = (verifiedInSumMap[pid] || 0) + qty;
     } else {
@@ -418,29 +857,34 @@ function computeInitDataFromSheets_(ss) {
   }
 
   const salesSumMap = {};
-  for (let i = 0; i < salesRows.length; i++) {
-    const r = salesRows[i];
-    const pid = String(r[2] || '').trim();
+  for (let i = 1; i < salesAll.length; i++) {
+    const r = salesAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
-    if (normalizeSaleStatus_(r[9]) === 'completed') {
-      salesSumMap[pid] = (salesSumMap[pid] || 0) + (Number(r[3]) || 0);
+    if (normalizeSaleStatus_(r[10]) === 'completed') {
+      salesSumMap[pid] = (salesSumMap[pid] || 0) + (Number(r[4]) || 0);
     }
   }
 
   const stockOutSumMap = {};
-  for (let i = 0; i < stockOutRows.length; i++) {
-    const r = stockOutRows[i];
-    const pid = String(r[2] || '').trim();
-    if (pid) stockOutSumMap[pid] = (stockOutSumMap[pid] || 0) + (Number(r[3]) || 0);
+  for (let i = 1; i < stockOutAll.length; i++) {
+    const r = stockOutAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
+    if (pid) {
+      stockOutSumMap[pid] = (stockOutSumMap[pid] || 0) + (Number(r[4]) || 0);
+    }
   }
 
   const products = [];
   const productMap = {};
 
-  for (let i = 0; i < productRows.length; i++) {
-    const r = productRows[i];
+  for (let i = 1; i < productAll.length; i++) {
+    const r = productAll[i];
     const productId = String(r[0] || '').trim();
-    if (!productId) continue;
+    const rowBranch = String(r[1] || '').trim();
+    if (!productId || rowBranch !== branchId) continue;
 
     const totalIn = verifiedInSumMap[productId] || 0;
     const pendingIn = pendingInSumMap[productId] || 0;
@@ -450,11 +894,12 @@ function computeInitDataFromSheets_(ss) {
 
     const item = {
       product_id: productId,
-      name: String(r[1] || '').trim(),
-      category: String(r[2] || 'ทั่วไป').trim() || 'ทั่วไป',
-      price: Number(r[3]) || 0,
+      branch_id: branchId,
+      name: String(r[2] || '').trim(),
+      category: String(r[3] || 'ทั่วไป').trim() || 'ทั่วไป',
+      price: Number(r[4]) || 0,
       status:
-        String(r[4] || 'active').trim().toLowerCase() === 'inactive'
+        String(r[5] || 'active').trim().toLowerCase() === 'inactive'
           ? 'inactive'
           : 'active',
       total_in: totalIn,
@@ -472,21 +917,25 @@ function computeInitDataFromSheets_(ss) {
   const recentStockIn = [];
   let totalStockInCount = 0;
 
-  for (let i = stockInRows.length - 1; i >= 0; i--) {
-    const r = stockInRows[i];
-    const pid = String(r[2] || '').trim();
+  for (let i = stockInAll.length - 1; i >= 1; i--) {
+    const r = stockInAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
     totalStockInCount++;
 
-    const qty = Number(r[3]) || 0;
-    const st = normalizeStockInStatus_(r[6]);
+    const qty = Number(r[4]) || 0;
+    const st = normalizeStockInStatus_(r[7]);
     const origQty =
-      r[7] !== '' && r[7] !== null && r[7] !== undefined ? Number(r[7]) || qty : qty;
-    const recId = String(r[11] || '').trim() || 'ROW_' + (i + 2);
+      r[8] !== '' && r[8] !== null && r[8] !== undefined
+        ? Number(r[8]) || qty
+        : qty;
+    const recId = String(r[12] || '').trim() || 'ROW_' + (i + 1);
 
     const recordObj = {
       record_id: recId,
-      row_number: i + 2,
+      row_number: i + 1,
+      branch_id: branchId,
       date: formatSheetDate_(r[0]),
       time: formatSheetTime_(r[1]),
       product_id: pid,
@@ -495,12 +944,12 @@ function computeInitDataFromSheets_(ss) {
       current_stock: productMap[pid] ? productMap[pid].stock : 0,
       qty: qty,
       original_qty: origQty,
-      note: String(r[4] || ''),
-      recorded_by: String(r[5] || '-'),
+      note: String(r[5] || ''),
+      recorded_by: String(r[6] || '-'),
       status: st,
-      verified_by: String(r[8] || ''),
-      verified_at: formatSheetDateTime_(r[9]),
-      verify_note: String(r[10] || ''),
+      verified_by: String(r[9] || ''),
+      verified_at: formatSheetDateTime_(r[10]),
+      verify_note: String(r[11] || ''),
     };
 
     if (st === 'pending') pendingStockIn.push(recordObj);
@@ -509,23 +958,25 @@ function computeInitDataFromSheets_(ss) {
 
   const recentStockOut = [];
   let totalStockOutCount = 0;
-  for (let i = stockOutRows.length - 1; i >= 0; i--) {
-    const r = stockOutRows[i];
-    const pid = String(r[2] || '').trim();
+  for (let i = stockOutAll.length - 1; i >= 1; i--) {
+    const r = stockOutAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
     totalStockOutCount++;
 
     if (recentStockOut.length < DEFAULT_PAGE_SIZE) {
       recentStockOut.push({
+        branch_id: branchId,
         date: formatSheetDate_(r[0]),
         time: formatSheetTime_(r[1]),
         product_id: pid,
         product_name: productMap[pid] ? productMap[pid].name : pid,
         category: productMap[pid] ? productMap[pid].category : '-',
-        qty: Number(r[3]) || 0,
-        reason: String(r[4] || '-'),
-        note: String(r[5] || ''),
-        recorded_by: String(r[6] || '-'),
+        qty: Number(r[4]) || 0,
+        reason: String(r[5] || '-'),
+        note: String(r[6] || ''),
+        recorded_by: String(r[7] || '-'),
       });
     }
   }
@@ -537,28 +988,31 @@ function computeInitDataFromSheets_(ss) {
   let todayItemsQty = 0;
   const billKeys = {};
 
-  for (let i = salesRows.length - 1; i >= 0; i--) {
-    const r = salesRows[i];
-    const pid = String(r[2] || '').trim();
+  for (let i = salesAll.length - 1; i >= 1; i--) {
+    const r = salesAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
 
     const rowDate = formatSheetDate_(r[0]);
     if (rowDate !== todayStr) continue;
 
     const rowTime = formatSheetTime_(r[1]);
-    const qty = Number(r[3]) || 0;
-    const unitPrice = Number(r[4]) || 0;
-    const discount = Number(r[7]) || 0;
+    const qty = Number(r[4]) || 0;
+    const unitPrice = Number(r[5]) || 0;
+    const discount = Number(r[8]) || 0;
     const grossPrice = qty * unitPrice;
     const totalPrice =
-      r[5] !== '' && r[5] !== null && r[5] !== undefined
-        ? Number(r[5]) || 0
+      r[6] !== '' && r[6] !== null && r[6] !== undefined
+        ? Number(r[6]) || 0
         : Math.max(0, grossPrice - discount);
-    const seller = String(r[6] || '-');
-    const billId = String(r[8] || '').trim() || buildFallbackBillId_(rowDate, rowTime, seller);
-    const saleStatus = normalizeSaleStatus_(r[9]);
-    const editedBy = String(r[10] || '').trim();
-    const editedAt = formatSheetDateTime_(r[11]);
+    const seller = String(r[7] || '-');
+    const billId =
+      String(r[9] || '').trim() ||
+      buildFallbackBillId_(branchId, rowDate, rowTime);
+    const saleStatus = normalizeSaleStatus_(r[10]);
+    const editedBy = String(r[11] || '').trim();
+    const editedAt = formatSheetDateTime_(r[12]);
 
     if (saleStatus === 'completed') {
       todaySalesAmount += totalPrice;
@@ -569,6 +1023,7 @@ function computeInitDataFromSheets_(ss) {
 
     todaySales.push({
       bill_id: billId,
+      branch_id: branchId,
       status: saleStatus,
       edited_by: editedBy,
       edited_at: editedAt,
@@ -592,6 +1047,7 @@ function computeInitDataFromSheets_(ss) {
 
   return {
     success: true,
+    branch_id: branchId,
     today: todayStr,
     products: products,
     pendingStockIn: pendingStockIn,
@@ -613,171 +1069,10 @@ function computeInitDataFromSheets_(ss) {
   };
 }
 
-/**
- * โหลดประวัติรับเข้าสต็อค (in) หรือตัดสต็อก (out) แบบแบ่งหน้าจาก Server (Server-side Pagination)
- * อ่านเฉพาะช่วงแถวของหน้านั้นเมื่อไม่มีคำค้นหา เพื่อรองรับข้อมูลหลายหมื่นแถวโดยไม่ช้า
- */
-function handleGetStockHistory_(payload) {
-  const historyType = String(payload.historyType || 'in').trim().toLowerCase();
-  const page = Math.max(1, parseInt(payload.page, 10) || 1);
-  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE));
-  const search = String(payload.search || '').trim().toLowerCase();
-
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
-  const prodAll = readSheetValues_(productsSheet);
-  const productMap = {};
-
-  for (let i = 1; i < prodAll.length; i++) {
-    const pid = String(prodAll[i][0] || '').trim();
-    if (pid) {
-      productMap[pid] = {
-        name: String(prodAll[i][1] || pid).trim(),
-        category: String(prodAll[i][2] || 'ทั่วไป').trim() || 'ทั่วไป',
-      };
-    }
-  }
-
-  const targetSheet =
-    historyType === 'out'
-      ? ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss)
-      : getRequiredSheet_(SHEETS.STOCK_IN, ss);
-
-  const lastRow = targetSheet.getLastRow();
-  if (lastRow < 2) {
-    return {
-      success: true,
-      items: [],
-      page: 1,
-      pageSize: pageSize,
-      totalItems: 0,
-      totalPages: 1,
-    };
-  }
-
-  const numCols = historyType === 'out' ? 7 : 12;
-  const totalDataRows = lastRow - 1;
-
-  // Fast Slice Read: หากไม่ได้พิมพ์ค้นหา ให้อ่านเฉพาะช่วงแถวจากท้ายชีตตามหน้า (ไม่ดึงทั้งชีต!)
-  if (!search) {
-    const offsetFromEnd = (page - 1) * pageSize;
-    const endRow = lastRow - offsetFromEnd;
-    if (endRow < 2) {
-      return {
-        success: true,
-        items: [],
-        page: page,
-        pageSize: pageSize,
-        totalItems: totalDataRows,
-        totalPages: Math.max(1, Math.ceil(totalDataRows / pageSize)),
-      };
-    }
-    const startRow = Math.max(2, endRow - pageSize + 1);
-    const sliceCount = endRow - startRow + 1;
-    const sliceRows = targetSheet.getRange(startRow, 1, sliceCount, numCols).getValues();
-    const items = [];
-
-    for (let i = sliceRows.length - 1; i >= 0; i--) {
-      const r = sliceRows[i];
-      const pid = String(r[2] || '').trim();
-      if (!pid) continue;
-      items.push(formatStockHistoryRow_(r, historyType, productMap, startRow + i));
-    }
-
-    return {
-      success: true,
-      items: items,
-      page: page,
-      pageSize: pageSize,
-      totalItems: totalDataRows,
-      totalPages: Math.max(1, Math.ceil(totalDataRows / pageSize)),
-    };
-  }
-
-  // กรณีมีคำค้นหา: กรองใน Memory แล้วแบ่งหน้าส่งกลับเฉพาะหน้านั้น
-  const allRows = targetSheet.getRange(2, 1, totalDataRows, numCols).getValues();
-  const matched = [];
-  for (let i = allRows.length - 1; i >= 0; i--) {
-    const r = allRows[i];
-    const pid = String(r[2] || '').trim();
-    if (!pid) continue;
-    const item = formatStockHistoryRow_(r, historyType, productMap, i + 2);
-    const haystack = [
-      item.date,
-      item.product_id,
-      item.product_name,
-      item.recorded_by,
-      item.note,
-      item.reason || '',
-      item.verify_note || '',
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    if (haystack.indexOf(search) !== -1) {
-      matched.push(item);
-    }
-  }
-
-  const totalItems = matched.length;
-  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const startIdx = (safePage - 1) * pageSize;
-
-  return {
-    success: true,
-    items: matched.slice(startIdx, startIdx + pageSize),
-    page: safePage,
-    pageSize: pageSize,
-    totalItems: totalItems,
-    totalPages: totalPages,
-  };
-}
-
-function formatStockHistoryRow_(r, historyType, productMap, sheetRowNum) {
-  const pid = String(r[2] || '').trim();
-  const pInfo = productMap[pid] || { name: pid, category: '-' };
-
-  if (historyType === 'out') {
-    return {
-      date: formatSheetDate_(r[0]),
-      time: formatSheetTime_(r[1]),
-      product_id: pid,
-      product_name: pInfo.name,
-      category: pInfo.category,
-      qty: Number(r[3]) || 0,
-      reason: String(r[4] || '-'),
-      note: String(r[5] || ''),
-      recorded_by: String(r[6] || '-'),
-    };
-  }
-
-  const qty = Number(r[3]) || 0;
-  const origQty =
-    r[7] !== '' && r[7] !== null && r[7] !== undefined ? Number(r[7]) || qty : qty;
-
-  return {
-    record_id: String(r[11] || '').trim() || 'ROW_' + sheetRowNum,
-    date: formatSheetDate_(r[0]),
-    time: formatSheetTime_(r[1]),
-    product_id: pid,
-    product_name: pInfo.name,
-    category: pInfo.category,
-    qty: qty,
-    original_qty: origQty,
-    note: String(r[4] || ''),
-    recorded_by: String(r[5] || '-'),
-    status: normalizeStockInStatus_(r[6]),
-    verified_by: String(r[8] || ''),
-    verified_at: formatSheetDateTime_(r[9]),
-    verify_note: String(r[10] || ''),
-  };
-}
-
-function handleSaveProduct_(payload) {
+function handleSaveProduct_(ss, branchId, payload) {
   const productIdInput = String(payload.product_id || '').trim();
   const name = String(payload.name || '').trim();
-  const category = String(payload.category || 'ทั่วไป').trim() || 'ทั่วไป';
+  const category = String(payload.category || 'พร้อมทาน').trim() || 'พร้อมทาน';
   const price = Number(payload.price);
   const status =
     String(payload.status || 'active').trim().toLowerCase() === 'inactive'
@@ -786,29 +1081,35 @@ function handleSaveProduct_(payload) {
 
   if (!name) return { success: false, message: 'กรุณาระบุชื่อสินค้า' };
   if (isNaN(price) || price < 0) {
-    return { success: false, message: 'ราคาสินค้าต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป' };
+    return {
+      success: false,
+      message: 'ราคาสินค้าต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป',
+    };
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const sheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const allRows = readSheetValues_(sheet);
 
   if (productIdInput) {
     for (let i = 1; i < allRows.length; i++) {
-      if (String(allRows[i][0] || '').trim() === productIdInput) {
+      const rowPid = String(allRows[i][0] || '').trim();
+      const rowBid = String(allRows[i][1] || '').trim();
+      if (rowPid === productIdInput && rowBid === branchId) {
         sheet
-          .getRange(i + 1, 1, 1, 5)
-          .setValues([[productIdInput, name, category, price, status]]);
+          .getRange(i + 1, 1, 1, 6)
+          .setValues([[productIdInput, branchId, name, category, price, status]]);
         return {
           success: true,
           message: 'อัปเดตข้อมูลสินค้า ' + productIdInput + ' เรียบร้อยแล้ว',
           product_id: productIdInput,
-          initData: buildInitDataFromSheets_(ss, ['products']),
+          initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.PRODUCTS]),
         };
       }
     }
-    return { success: false, message: 'ไม่พบรหัสสินค้า ' + productIdInput + ' ในระบบ' };
+    return {
+      success: false,
+      message: 'ไม่พบรหัสสินค้า ' + productIdInput + ' ในสาขานี้',
+    };
   }
 
   let maxNum = 0;
@@ -817,7 +1118,7 @@ function handleSaveProduct_(payload) {
     const idStr = String(allRows[i][0] || '').trim();
     if (idStr) {
       insertRow = i + 2;
-      const match = idStr.match(/^P(\d+)$/i);
+      const match = idStr.match(/P(\d+)$/i);
       if (match) {
         const num = parseInt(match[1], 10);
         if (num > maxNum) maxNum = num;
@@ -826,17 +1127,104 @@ function handleSaveProduct_(payload) {
   }
 
   const nextId = 'P' + Utilities.formatString('%03d', maxNum + 1);
-  sheet.getRange(insertRow, 1, 1, 5).setValues([[nextId, name, category, price, status]]);
+  sheet
+    .getRange(insertRow, 1, 1, 6)
+    .setValues([[nextId, branchId, name, category, price, status]]);
 
   return {
     success: true,
     message: 'เพิ่มสินค้าใหม่ ' + nextId + ' (' + name + ') เรียบร้อยแล้ว',
     product_id: nextId,
-    initData: buildInitDataFromSheets_(ss, ['products']),
+    initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.PRODUCTS]),
   };
 }
 
-function handleAddStockIn_(payload, authUser) {
+/**
+ * คัดลอกโครงรายการสินค้าจากอีกสาขามายังสาขาปัจจุบัน (เฉพาะ Admin ช่วยเปิดสาขาใหม่ได้ไวขึ้น)
+ */
+function handleCopyBranchProducts_(ss, targetBranchId, payload) {
+  const sourceBranchId = String(payload.source_branch_id || '').trim();
+  if (!sourceBranchId || sourceBranchId === targetBranchId) {
+    return { success: false, message: 'กรุณาเลือกสาขาต้นทางที่ต้องการคัดลอก' };
+  }
+
+  const sheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
+  const allRows = readSheetValues_(sheet);
+
+  const existingNames = {};
+  const sourceItems = [];
+  let maxNum = 0;
+
+  for (let i = 1; i < allRows.length; i++) {
+    const pid = String(allRows[i][0] || '').trim();
+    const bid = String(allRows[i][1] || '').trim();
+    const pName = String(allRows[i][2] || '').trim();
+    if (!pid || !pName) continue;
+
+    const match = pid.match(/P(\d+)$/i);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+
+    if (bid === targetBranchId) {
+      existingNames[pName.toLowerCase()] = true;
+    } else if (bid === sourceBranchId) {
+      sourceItems.push({
+        name: pName,
+        type: String(allRows[i][3] || 'พร้อมทาน').trim(),
+        price: Number(allRows[i][4]) || 0,
+        status:
+          String(allRows[i][5] || 'active').trim().toLowerCase() === 'inactive'
+            ? 'inactive'
+            : 'active',
+      });
+    }
+  }
+
+  if (sourceItems.length === 0) {
+    return {
+      success: false,
+      message: 'สาขาต้นทางยังไม่มีรายการสินค้าให้คัดลอก',
+    };
+  }
+
+  const rowsToInsert = [];
+  sourceItems.forEach((it) => {
+    if (!existingNames[it.name.toLowerCase()]) {
+      maxNum += 1;
+      const newPid = 'P' + Utilities.formatString('%03d', maxNum);
+      rowsToInsert.push([
+        newPid,
+        targetBranchId,
+        it.name,
+        it.type,
+        it.price,
+        it.status,
+      ]);
+      existingNames[it.name.toLowerCase()] = true;
+    }
+  });
+
+  if (rowsToInsert.length === 0) {
+    return {
+      success: false,
+      message: 'สาขานี้มีรายการสินค้าครบเหมือนสาขาต้นทางอยู่แล้ว',
+    };
+  }
+
+  const startRow = sheet.getLastRow() + 1;
+  sheet.getRange(startRow, 1, rowsToInsert.length, 6).setValues(rowsToInsert);
+
+  return {
+    success: true,
+    message:
+      'คัดลอกสินค้ามาเพิ่มในสาขานี้ ' + rowsToInsert.length + ' รายการเรียบร้อยแล้ว',
+    initData: buildInitDataFromSheets_(ss, targetBranchId, [SHEETS.PRODUCTS]),
+  };
+}
+
+function handleAddStockIn_(ss, branchId, payload, userContext) {
   const note = String(payload.note || '').trim();
   const rawItems = Array.isArray(payload.items)
     ? payload.items
@@ -851,18 +1239,8 @@ function handleAddStockIn_(payload, authUser) {
     };
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
-  const prodAll = readSheetValues_(productsSheet);
-  const productMap = {};
-
-  for (let i = 1; i < prodAll.length; i++) {
-    const pid = String(prodAll[i][0] || '').trim();
-    if (pid) {
-      productMap[pid] = String(prodAll[i][1] || pid).trim();
-    }
-  }
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
 
   const aggregatedQty = {};
   for (let i = 0; i < rawItems.length; i++) {
@@ -870,13 +1248,18 @@ function handleAddStockIn_(payload, authUser) {
     const qty = Number(rawItems[i].qty);
 
     if (!pid || !productMap[pid]) {
-      return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
+      return {
+        success: false,
+        message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในสาขานี้',
+      };
     }
     if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
       return {
         success: false,
         message:
-          'จำนวนรับเข้าของ "' + productMap[pid] + '" ต้องเป็นจำนวนเต็มบวก (มากกว่า 0)',
+          'จำนวนรับเข้าของ "' +
+          productMap[pid].name +
+          '" ต้องเป็นจำนวนเต็มมากกว่า 0',
       };
     }
     aggregatedQty[pid] = (aggregatedQty[pid] || 0) + qty;
@@ -886,18 +1269,18 @@ function handleAddStockIn_(payload, authUser) {
   const now = new Date();
   const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
-  const recordedBy = authUser.name || authUser.username;
+  const recordedBy = userContext.name || userContext.username;
 
-  const pids = Object.keys(aggregatedQty);
   const rowsToInsert = [];
   let totalUnits = 0;
 
-  pids.forEach((pid) => {
+  Object.keys(aggregatedQty).forEach((pid) => {
     const q = aggregatedQty[pid];
     totalUnits += q;
     rowsToInsert.push([
       "'" + dateStr,
       "'" + timeStr,
+      branchId,
       pid,
       q,
       note,
@@ -912,7 +1295,9 @@ function handleAddStockIn_(payload, authUser) {
   });
 
   const startRow = stockInSheet.getLastRow() + 1;
-  stockInSheet.getRange(startRow, 1, rowsToInsert.length, 12).setValues(rowsToInsert);
+  stockInSheet
+    .getRange(startRow, 1, rowsToInsert.length, 13)
+    .setValues(rowsToInsert);
 
   return {
     success: true,
@@ -922,41 +1307,49 @@ function handleAddStockIn_(payload, authUser) {
       ' รายการ (รวม ' +
       totalUnits.toLocaleString('th-TH') +
       ' ชิ้น) เรียบร้อยแล้ว รอผู้ขายตรวจสอบยืนยัน',
-    initData: buildInitDataFromSheets_(ss, ['stock_in']),
+    initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.STOCK_IN]),
   };
 }
 
-function handleVerifyStockIn_(payload, authUser) {
+function handleVerifyStockIn_(ss, branchId, payload, userContext) {
   const recordId = String(payload.record_id || '').trim();
   const newQty = Number(payload.qty);
   const verifyNote = String(payload.verify_note || '').trim();
 
-  if (!recordId) return { success: false, message: 'ไม่พบรหัสรายการรับสต็อคที่ต้องการยืนยัน' };
+  if (!recordId) {
+    return {
+      success: false,
+      message: 'ไม่พบรหัสรายการรับสต็อคที่ต้องการยืนยัน',
+    };
+  }
   if (!Number.isFinite(newQty) || newQty <= 0 || Math.floor(newQty) !== newQty) {
-    return { success: false, message: 'จำนวนที่ตรวจรับต้องเป็นจำนวนเต็มมากกว่า 0' };
+    return {
+      success: false,
+      message: 'จำนวนที่ตรวจรับต้องเป็นจำนวนเต็มมากกว่า 0',
+    };
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
-
-  const found = findStockInRowById_(stockInSheet, recordId);
+  const found = findStockInRowById_(stockInSheet, branchId, recordId);
   if (!found) {
     return {
       success: false,
-      message: 'ไม่พบรายการรับสต็อคนี้ (อาจถูกลบหรือดำเนินการไปแล้ว)',
+      message: 'ไม่พบรายการรับสต็อคนี้ในสาขาปัจจุบัน',
     };
   }
 
   const { rowIndex, rowValues } = found;
-  if (normalizeStockInStatus_(rowValues[6]) !== 'pending') {
-    return { success: false, message: 'รายการนี้ได้รับการตรวจสอบยืนยันไปแล้ว' };
+  if (normalizeStockInStatus_(rowValues[7]) !== 'pending') {
+    return {
+      success: false,
+      message: 'รายการนี้ได้รับการตรวจสอบยืนยันไปแล้ว',
+    };
   }
 
   const originalQty =
-    rowValues[7] !== '' && rowValues[7] !== null && rowValues[7] !== undefined
-      ? Number(rowValues[7]) || Number(rowValues[3]) || 0
-      : Number(rowValues[3]) || 0;
+    rowValues[8] !== '' && rowValues[8] !== null && rowValues[8] !== undefined
+      ? Number(rowValues[8]) || Number(rowValues[4]) || 0
+      : Number(rowValues[4]) || 0;
 
   if (newQty !== originalQty && !verifyNote) {
     return {
@@ -970,16 +1363,21 @@ function handleVerifyStockIn_(payload, authUser) {
     };
   }
 
-  const verifiedBy = authUser.name || authUser.username;
-  const verifiedAt = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  const verifiedBy = userContext.name || userContext.username;
+  const verifiedAt = Utilities.formatDate(
+    new Date(),
+    TIMEZONE,
+    'yyyy-MM-dd HH:mm:ss'
+  );
 
+  // อัปเดตคอลัมน์ E ถึง M (qty, note, recorded_by, status, original_qty, verified_by, verified_at, verify_note, record_id)
   stockInSheet
-    .getRange(rowIndex, 4, 1, 9)
+    .getRange(rowIndex, 5, 1, 9)
     .setValues([
       [
         newQty,
-        rowValues[4] || '',
         rowValues[5] || '',
+        rowValues[6] || '',
         'verified',
         originalQty,
         verifiedBy,
@@ -997,25 +1395,30 @@ function handleVerifyStockIn_(payload, authUser) {
   return {
     success: true,
     message: 'ยืนยันรับสินค้าเข้าสต็อคเรียบร้อยแล้ว' + adjustedMsg,
-    initData: buildInitDataFromSheets_(ss, ['stock_in']),
+    initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.STOCK_IN]),
   };
 }
 
-function handleDeleteStockIn_(payload) {
+function handleDeleteStockIn_(ss, branchId, payload) {
   const recordId = String(payload.record_id || '').trim();
-  if (!recordId) return { success: false, message: 'ไม่พบรหัสรายการรับสต็อคที่ต้องการลบ' };
-
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
-  const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
-
-  const found = findStockInRowById_(stockInSheet, recordId);
-  if (!found) {
-    return { success: false, message: 'ไม่พบรายการรับสต็อคนี้ (อาจถูกลบไปแล้ว)' };
+  if (!recordId) {
+    return { success: false, message: 'ไม่พบรหัสรายการรับสต็อคที่ต้องการลบ' };
   }
 
-  if (normalizeStockInStatus_(found.rowValues[6]) !== 'pending') {
-    return { success: false, message: 'ไม่สามารถลบรายการที่ยืนยันรับเข้าสต็อคไปแล้วได้' };
+  const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
+  const found = findStockInRowById_(stockInSheet, branchId, recordId);
+  if (!found) {
+    return {
+      success: false,
+      message: 'ไม่พบรายการรับสต็อคนี้ (อาจถูกลบไปแล้ว)',
+    };
+  }
+
+  if (normalizeStockInStatus_(found.rowValues[7]) !== 'pending') {
+    return {
+      success: false,
+      message: 'ไม่สามารถลบรายการที่ยืนยันรับเข้าสต็อคไปแล้วได้',
+    };
   }
 
   stockInSheet.deleteRow(found.rowIndex);
@@ -1023,11 +1426,11 @@ function handleDeleteStockIn_(payload) {
   return {
     success: true,
     message: 'ลบรายการรอตรวจรับสต็อคเรียบร้อยแล้ว',
-    initData: buildInitDataFromSheets_(ss, ['stock_in']),
+    initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.STOCK_IN]),
   };
 }
 
-function handleAddStockOut_(payload, authUser) {
+function handleAddStockOut_(ss, branchId, payload, userContext) {
   const reason = String(payload.reason || '').trim();
   const note = String(payload.note || '').trim();
   const rawItems = Array.isArray(payload.items)
@@ -1043,44 +1446,51 @@ function handleAddStockOut_(payload, authUser) {
     };
   }
   if (!reason) return { success: false, message: 'กรุณาเลือกสาเหตุการตัดสต็อก' };
-  if (!note) return { success: false, message: 'กรุณาระบุรายละเอียด/หมายเหตุการตัดสต็อก' };
+  if (!note) {
+    return {
+      success: false,
+      message: 'กรุณาระบุรายละเอียด/หมายเหตุการตัดสต็อก',
+    };
+  }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
-  const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
+  const stockOutSheet = getRequiredSheet_(SHEETS.STOCK_OUT, ss);
 
-  const prodAll = readSheetValues_(productsSheet);
-  const productMap = {};
-  for (let i = 1; i < prodAll.length; i++) {
-    const pid = String(prodAll[i][0] || '').trim();
-    if (pid) {
-      productMap[pid] = String(prodAll[i][1] || pid).trim();
-    }
-  }
-
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
   const aggregatedQty = {};
+
   for (let i = 0; i < rawItems.length; i++) {
     const pid = String(rawItems[i].product_id || '').trim();
     const qty = Number(rawItems[i].qty);
 
     if (!pid || !productMap[pid]) {
-      return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
+      return {
+        success: false,
+        message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในสาขานี้',
+      };
     }
     if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
       return {
         success: false,
-        message: 'จำนวนที่ตัดของ "' + productMap[pid] + '" ต้องเป็นจำนวนเต็มมากกว่า 0',
+        message:
+          'จำนวนที่ตัดของ "' +
+          productMap[pid].name +
+          '" ต้องเป็นจำนวนเต็มมากกว่า 0',
       };
     }
     aggregatedQty[pid] = (aggregatedQty[pid] || 0) + qty;
   }
 
-  const stockMap = computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet);
-  const pids = Object.keys(aggregatedQty);
+  const stockMap = computeBranchAvailableStockMap_(
+    branchId,
+    readSheetValues_(stockInSheet),
+    readSheetValues_(salesSheet),
+    readSheetValues_(stockOutSheet)
+  );
 
+  const pids = Object.keys(aggregatedQty);
   for (let i = 0; i < pids.length; i++) {
     const pid = pids[i];
     const reqQty = aggregatedQty[pid];
@@ -1090,7 +1500,7 @@ function handleAddStockOut_(payload, authUser) {
         success: false,
         message:
           'ไม่สามารถตัดสต็อกเกินจำนวนคงเหลือได้ ("' +
-          productMap[pid] +
+          productMap[pid].name +
           '" คงเหลือ ' +
           availableStock +
           ' ชิ้น แต่เลือกตัด ' +
@@ -1103,7 +1513,7 @@ function handleAddStockOut_(payload, authUser) {
   const now = new Date();
   const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
-  const recordedBy = authUser.name || authUser.username;
+  const recordedBy = userContext.name || userContext.username;
 
   const rowsToInsert = [];
   let totalUnits = 0;
@@ -1111,11 +1521,22 @@ function handleAddStockOut_(payload, authUser) {
   pids.forEach((pid) => {
     const q = aggregatedQty[pid];
     totalUnits += q;
-    rowsToInsert.push(["'" + dateStr, "'" + timeStr, pid, q, reason, note, recordedBy]);
+    rowsToInsert.push([
+      "'" + dateStr,
+      "'" + timeStr,
+      branchId,
+      pid,
+      q,
+      reason,
+      note,
+      recordedBy,
+    ]);
   });
 
   const startRow = stockOutSheet.getLastRow() + 1;
-  stockOutSheet.getRange(startRow, 1, rowsToInsert.length, 7).setValues(rowsToInsert);
+  stockOutSheet
+    .getRange(startRow, 1, rowsToInsert.length, 8)
+    .setValues(rowsToInsert);
 
   return {
     success: true,
@@ -1125,48 +1546,33 @@ function handleAddStockOut_(payload, authUser) {
       ' รายการ (รวม ' +
       totalUnits.toLocaleString('th-TH') +
       ' ชิ้น)',
-    initData: buildInitDataFromSheets_(ss, ['stock_out']),
+    initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.STOCK_OUT]),
   };
 }
 
-/**
- * บันทึกการขายสินค้าพร้อมสร้างเลขที่บิล (bill_id เช่น B20261223-001)
- */
-function handleSaveSale_(payload, authUser) {
+function handleSaveSale_(ss, branchId, payload, userContext) {
   const items = Array.isArray(payload.items) ? payload.items : [];
-  if (items.length === 0) return { success: false, message: 'ไม่มีรายการสินค้าในตะกร้า' };
+  if (items.length === 0) {
+    return { success: false, message: 'ไม่มีรายการสินค้าในตะกร้า' };
+  }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
-  const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
+  const stockOutSheet = getRequiredSheet_(SHEETS.STOCK_OUT, ss);
 
   const salesAll = readSheetValues_(salesSheet);
-  const stockMap = computeAvailableStockMapFromValues_(
+  const stockMap = computeBranchAvailableStockMap_(
+    branchId,
     readSheetValues_(stockInSheet),
     salesAll,
     readSheetValues_(stockOutSheet)
   );
 
-  const productInfoMap = {};
-  const prodAll = readSheetValues_(productsSheet);
-  for (let i = 1; i < prodAll.length; i++) {
-    const r = prodAll[i];
-    const pid = String(r[0] || '').trim();
-    if (!pid) continue;
-    productInfoMap[pid] = {
-      product_id: pid,
-      name: String(r[1] || '').trim(),
-      price: Number(r[3]) || 0,
-      status: String(r[4] || 'active').trim().toLowerCase(),
-      availableStock: stockMap[pid] || 0,
-    };
-  }
-
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
   const aggregatedQty = {};
   const aggregatedDiscount = {};
+
   for (let i = 0; i < items.length; i++) {
     const pid = String(items[i].product_id || '').trim();
     const qty = Number(items[i].qty);
@@ -1175,27 +1581,40 @@ function handleSaveSale_(payload, authUser) {
         ? Number(items[i].discount)
         : 0;
 
-    if (!pid || !productInfoMap[pid]) {
-      return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
+    if (!pid || !productMap[pid]) {
+      return {
+        success: false,
+        message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในสาขานี้',
+      };
     }
     if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
       return {
         success: false,
-        message: 'จำนวนขายของ "' + productInfoMap[pid].name + '" ต้องเป็นจำนวนเต็มมากกว่า 0',
+        message:
+          'จำนวนขายของ "' +
+          productMap[pid].name +
+          '" ต้องเป็นจำนวนเต็มมากกว่า 0',
       };
     }
     if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
       return {
         success: false,
-        message: 'ส่วนลดของ "' + productInfoMap[pid].name + '" ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป',
+        message:
+          'ส่วนลดของ "' +
+          productMap[pid].name +
+          '" ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป',
       };
     }
-    if (productInfoMap[pid].status !== 'active') {
+    if (productMap[pid].status !== 'active') {
       return {
         success: false,
-        message: 'สินค้า "' + productInfoMap[pid].name + '" ปิดการขายชั่วคราว (inactive)',
+        message:
+          'สินค้า "' +
+          productMap[pid].name +
+          '" ปิดการขายชั่วคราว (inactive)',
       };
     }
+
     aggregatedQty[pid] = (aggregatedQty[pid] || 0) + qty;
     aggregatedDiscount[pid] = (aggregatedDiscount[pid] || 0) + rawDiscount;
   }
@@ -1205,15 +1624,17 @@ function handleSaveSale_(payload, authUser) {
     const pid = pids[i];
     const reqQty = aggregatedQty[pid];
     const reqDisc = aggregatedDiscount[pid] || 0;
-    const prod = productInfoMap[pid];
-    if (reqQty > prod.availableStock) {
+    const prod = productMap[pid];
+    const avail = stockMap[pid] || 0;
+
+    if (reqQty > avail) {
       return {
         success: false,
         message:
           'สต็อกพร้อมขายของ "' +
           prod.name +
           '" ไม่เพียงพอ (คงเหลือ ' +
-          prod.availableStock +
+          avail +
           ' ชิ้น แต่ต้องการขาย ' +
           reqQty +
           ' ชิ้น)',
@@ -1238,8 +1659,8 @@ function handleSaveSale_(payload, authUser) {
   const now = new Date();
   const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
-  const seller = authUser.name || authUser.username;
-  const billId = generateNextBillId_(salesAll, dateStr);
+  const seller = userContext.name || userContext.username;
+  const billId = generateNextBillId_(salesAll, branchId, dateStr);
 
   const rowsToInsert = [];
   let grandTotal = 0;
@@ -1247,14 +1668,18 @@ function handleSaveSale_(payload, authUser) {
 
   pids.forEach((pid) => {
     const qty = aggregatedQty[pid];
-    const unitPrice = productInfoMap[pid].price;
+    const unitPrice = productMap[pid].price;
     const discount = Math.round((aggregatedDiscount[pid] || 0) * 100) / 100;
-    const totalPrice = Math.max(0, Math.round((qty * unitPrice - discount) * 100) / 100);
+    const totalPrice = Math.max(
+      0,
+      Math.round((qty * unitPrice - discount) * 100) / 100
+    );
     grandTotal += totalPrice;
     totalDiscount += discount;
     rowsToInsert.push([
       "'" + dateStr,
       "'" + timeStr,
+      branchId,
       pid,
       qty,
       unitPrice,
@@ -1269,10 +1694,14 @@ function handleSaveSale_(payload, authUser) {
   });
 
   const startRow = salesSheet.getLastRow() + 1;
-  salesSheet.getRange(startRow, 1, rowsToInsert.length, 12).setValues(rowsToInsert);
+  salesSheet
+    .getRange(startRow, 1, rowsToInsert.length, 13)
+    .setValues(rowsToInsert);
 
   const discNote =
-    totalDiscount > 0 ? ' (หักส่วนลด ' + totalDiscount.toLocaleString('th-TH') + ' บาท)' : '';
+    totalDiscount > 0
+      ? ' (หักส่วนลด ' + totalDiscount.toLocaleString('th-TH') + ' บาท)'
+      : '';
 
   return {
     success: true,
@@ -1285,6 +1714,7 @@ function handleSaveSale_(payload, authUser) {
       discNote,
     saleSummary: {
       bill_id: billId,
+      branch_id: branchId,
       date: dateStr,
       time: timeStr,
       totalAmount: grandTotal,
@@ -1292,34 +1722,27 @@ function handleSaveSale_(payload, authUser) {
       itemCount: rowsToInsert.length,
       seller: seller,
     },
-    initData: buildInitDataFromSheets_(ss, ['sales']),
+    initData: buildInitDataFromSheets_(ss, branchId, [SHEETS.SALES]),
   };
 }
 
-/**
- * ดึงรายการบิลขายทั้งหมดแบบแบ่งหน้าจาก Server (Server-side Pagination)
- */
-function handleGetSalesBills_(payload) {
+function handleGetSalesBills_(ss, branchId, payload) {
   const startDate = String(payload.startDate || '').trim();
   const endDate = String(payload.endDate || '').trim();
   const search = String(payload.search || '').trim().toLowerCase();
   const statusFilter = String(payload.statusFilter || 'ALL').trim();
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
-  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE));
+  const pageSize = Math.min(
+    100,
+    Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE)
+  );
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = readSheetValues_(salesSheet);
-  if (needsSalesMigrationInMemory_(salesAll)) {
-    ensureSalesSchema_(salesSheet);
-    salesAll = readSheetValues_(salesSheet);
-  }
-
-  const productMap = buildProductLookupMap_(productsSheet);
-  const allBills = groupSalesIntoBills_(salesAll, productMap);
+  const salesAll = readSheetValues_(salesSheet);
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
+  const allBills = groupBranchSalesIntoBills_(salesAll, branchId, productMap);
 
   const filteredBills = [];
   let completedCount = 0;
@@ -1334,10 +1757,14 @@ function handleGetSalesBills_(payload) {
 
     if (statusFilter === 'completed' && b.status !== 'completed') continue;
     if (statusFilter === 'cancelled' && b.status !== 'cancelled') continue;
-    if (statusFilter === 'edited' && (!b.edited_by || b.status === 'cancelled')) continue;
+    if (statusFilter === 'edited' && (!b.edited_by || b.status === 'cancelled')) {
+      continue;
+    }
 
     if (search) {
-      const itemNames = b.items.map((it) => it.product_name + ' ' + it.product_id).join(' ');
+      const itemNames = b.items
+        .map((it) => it.product_name + ' ' + it.product_id)
+        .join(' ');
       const haystack = (
         b.bill_id +
         ' ' +
@@ -1385,68 +1812,49 @@ function handleGetSalesBills_(payload) {
   };
 }
 
-/**
- * ดึงรายละเอียดบิลรายใบตาม bill_id
- */
-function handleGetBillDetail_(payload) {
+function handleGetBillDetail_(ss, branchId, payload) {
   const billId = String(payload.bill_id || '').trim();
-  if (!billId) {
-    return { success: false, message: 'กรุณาระบุเลขที่บิล' };
-  }
+  if (!billId) return { success: false, message: 'กรุณาระบุเลขที่บิล' };
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = readSheetValues_(salesSheet);
-  if (needsSalesMigrationInMemory_(salesAll)) {
-    ensureSalesSchema_(salesSheet);
-    salesAll = readSheetValues_(salesSheet);
-  }
-
-  const productMap = buildProductLookupMap_(productsSheet);
-  const allBills = groupSalesIntoBills_(salesAll, productMap);
-  const found = allBills.find((b) => b.bill_id === billId);
+  const salesAll = readSheetValues_(salesSheet);
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
+  const found = groupBranchSalesIntoBills_(salesAll, branchId, productMap).find(
+    (b) => b.bill_id === billId
+  );
 
   if (!found) {
-    return { success: false, message: 'ไม่พบข้อมูลบิลเลขที่ ' + billId };
+    return {
+      success: false,
+      message: 'ไม่พบข้อมูลบิลเลขที่ ' + billId + ' ในสาขานี้',
+    };
   }
-
-  return {
-    success: true,
-    bill: found,
-  };
+  return { success: true, bill: found };
 }
 
-/**
- * Admin แก้ไขรายการสินค้า/จำนวน/ส่วนลดในบิล พร้อมปรับคืน-ตัดสต็อกตามส่วนต่าง และบันทึกชื่อผู้แก้ไข
- */
-function handleUpdateSaleBill_(payload, authUser) {
+function handleUpdateSaleBill_(ss, branchId, payload, userContext) {
   const billId = String(payload.bill_id || '').trim();
   const newItems = Array.isArray(payload.items) ? payload.items : [];
 
-  if (!billId) return { success: false, message: 'กรุณาระบุเลขที่บิลที่ต้องการแก้ไข' };
+  if (!billId) {
+    return { success: false, message: 'กรุณาระบุเลขที่บิลที่ต้องการแก้ไข' };
+  }
   if (newItems.length === 0) {
     return {
       success: false,
-      message: 'บิลต้องมีสินค้าอย่างน้อย 1 รายการ (หากต้องการยกเลิกทั้งบิล ให้กดปุ่มยกเลิกบิล)',
+      message:
+        'บิลต้องมีสินค้าอย่างน้อย 1 รายการ (หากต้องการยกเลิกทั้งบิล ให้กดปุ่มยกเลิกบิล)',
     };
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
-  const stockOutSheet = ss.getSheetByName(SHEETS.STOCK_OUT) || ensureStockOutSheet_(ss);
+  const stockOutSheet = getRequiredSheet_(SHEETS.STOCK_OUT, ss);
 
-  let salesAll = readSheetValues_(salesSheet);
-  if (needsSalesMigrationInMemory_(salesAll)) {
-    ensureSalesSchema_(salesSheet);
-    salesAll = readSheetValues_(salesSheet);
-  }
-
+  const salesAll = readSheetValues_(salesSheet);
   const billRowIndices = [];
   const oldQtyByPid = {};
   const oldUnitPriceByPid = {};
@@ -1457,52 +1865,47 @@ function handleUpdateSaleBill_(payload, authUser) {
 
   for (let i = 1; i < salesAll.length; i++) {
     const r = salesAll[i];
-    const pid = String(r[2] || '').trim();
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
+
     const rDate = formatSheetDate_(r[0]);
     const rTime = formatSheetTime_(r[1]);
-    const rSeller = String(r[6] || '-');
-    const rBillId = String(r[8] || '').trim() || buildFallbackBillId_(rDate, rTime, rSeller);
+    const rBillId =
+      String(r[9] || '').trim() ||
+      buildFallbackBillId_(branchId, rDate, rTime);
 
     if (rBillId === billId) {
-      billRowIndices.push(i + 1); // 1-based sheet row
+      billRowIndices.push(i + 1);
       origDate = rDate;
       origTime = rTime;
-      origSeller = rSeller;
-      billStatus = normalizeSaleStatus_(r[9]);
-      oldQtyByPid[pid] = (oldQtyByPid[pid] || 0) + (Number(r[3]) || 0);
-      oldUnitPriceByPid[pid] = Number(r[4]) || 0;
+      origSeller = String(r[7] || '-');
+      billStatus = normalizeSaleStatus_(r[10]);
+      oldQtyByPid[pid] = (oldQtyByPid[pid] || 0) + (Number(r[4]) || 0);
+      oldUnitPriceByPid[pid] = Number(r[5]) || 0;
     }
   }
 
   if (billRowIndices.length === 0) {
-    return { success: false, message: 'ไม่พบบิลเลขที่ ' + billId + ' ในระบบ' };
+    return {
+      success: false,
+      message: 'ไม่พบบิลเลขที่ ' + billId + ' ในสาขานี้',
+    };
   }
   if (billStatus === 'cancelled') {
-    return { success: false, message: 'ไม่สามารถแก้ไขบิลที่ถูกยกเลิกไปแล้วได้' };
+    return {
+      success: false,
+      message: 'ไม่สามารถแก้ไขบิลที่ถูกยกเลิกไปแล้วได้',
+    };
   }
 
-  const stockMap = computeAvailableStockMapFromValues_(
+  const stockMap = computeBranchAvailableStockMap_(
+    branchId,
     readSheetValues_(stockInSheet),
     salesAll,
     readSheetValues_(stockOutSheet)
   );
-
-  const productInfoMap = {};
-  const prodAll = readSheetValues_(productsSheet);
-  for (let i = 1; i < prodAll.length; i++) {
-    const r = prodAll[i];
-    const pid = String(r[0] || '').trim();
-    if (!pid) continue;
-    productInfoMap[pid] = {
-      product_id: pid,
-      name: String(r[1] || '').trim(),
-      price: Number(r[3]) || 0,
-      status: String(r[4] || 'active').trim().toLowerCase(),
-      // สต็อกที่ใช้ได้สำหรับการแก้บิลนี้ = สต็อกคงเหลือปัจจุบัน + จำนวนเดิมที่บิลนี้เคยตัดไว้
-      maxEditableStock: (stockMap[pid] || 0) + (oldQtyByPid[pid] || 0),
-    };
-  }
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
 
   const aggregatedQty = {};
   const aggregatedDiscount = {};
@@ -1515,26 +1918,32 @@ function handleUpdateSaleBill_(payload, authUser) {
         ? Number(newItems[i].discount)
         : 0;
 
-    if (!pid || !productInfoMap[pid]) {
-      return { success: false, message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในระบบ' };
+    if (!pid || !productMap[pid]) {
+      return {
+        success: false,
+        message: 'ไม่พบรหัสสินค้า ' + (pid || '(ว่าง)') + ' ในสาขานี้',
+      };
     }
     if (!Number.isFinite(qty) || qty <= 0 || Math.floor(qty) !== qty) {
       return {
         success: false,
-        message: 'จำนวนของ "' + productInfoMap[pid].name + '" ต้องเป็นจำนวนเต็มมากกว่า 0',
+        message:
+          'จำนวนของ "' + productMap[pid].name + '" ต้องเป็นจำนวนเต็มมากกว่า 0',
       };
     }
     if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
       return {
         success: false,
-        message: 'ส่วนลดของ "' + productInfoMap[pid].name + '" ต้องไม่ติดลบ',
+        message: 'ส่วนลดของ "' + productMap[pid].name + '" ต้องไม่ติดลบ',
       };
     }
-    // หากเพิ่มสินค้าตัวใหม่ที่ไม่ได้อยู่ในบิลเดิม ต้องเป็นสินค้าที่ active
-    if (!oldQtyByPid[pid] && productInfoMap[pid].status !== 'active') {
+    if (!oldQtyByPid[pid] && productMap[pid].status !== 'active') {
       return {
         success: false,
-        message: 'สินค้า "' + productInfoMap[pid].name + '" ปิดการขายอยู่ ไม่สามารถเพิ่มเข้าบิลได้',
+        message:
+          'สินค้า "' +
+          productMap[pid].name +
+          '" ปิดการขายอยู่ ไม่สามารถเพิ่มเข้าบิลได้',
       };
     }
 
@@ -1547,23 +1956,25 @@ function handleUpdateSaleBill_(payload, authUser) {
     const pid = pids[i];
     const reqQty = aggregatedQty[pid];
     const reqDisc = aggregatedDiscount[pid] || 0;
-    const prod = productInfoMap[pid];
+    const prod = productMap[pid];
+    const maxEditableStock = (stockMap[pid] || 0) + (oldQtyByPid[pid] || 0);
 
-    if (reqQty > prod.maxEditableStock) {
+    if (reqQty > maxEditableStock) {
       return {
         success: false,
         message:
           'สต็อกของ "' +
           prod.name +
           '" ไม่เพียงพอสำหรับการแก้ไข (แก้ไขได้สูงสุด ' +
-          prod.maxEditableStock +
+          maxEditableStock +
           ' ชิ้น)',
       };
     }
 
-    // ใช้ราคาต่อหน่วยเดิมตอนที่ขายหากเป็นสินค้าเดิมในบิล หรือราคาปัจจุบันหากเพิ่งเพิ่มเข้าบิล
     const effectiveUnitPrice =
-      oldUnitPriceByPid[pid] !== undefined ? oldUnitPriceByPid[pid] : prod.price;
+      oldUnitPriceByPid[pid] !== undefined
+        ? oldUnitPriceByPid[pid]
+        : prod.price;
     const grossLine = reqQty * effectiveUnitPrice;
     if (reqDisc > grossLine) {
       return {
@@ -1580,8 +1991,12 @@ function handleUpdateSaleBill_(payload, authUser) {
     }
   }
 
-  const editedBy = authUser.name || authUser.username;
-  const editedAt = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  const editedBy = userContext.name || userContext.username;
+  const editedAt = Utilities.formatDate(
+    new Date(),
+    TIMEZONE,
+    'yyyy-MM-dd HH:mm:ss'
+  );
 
   const updatedRows = [];
   pids.forEach((pid) => {
@@ -1589,13 +2004,17 @@ function handleUpdateSaleBill_(payload, authUser) {
     const unitPrice =
       oldUnitPriceByPid[pid] !== undefined
         ? oldUnitPriceByPid[pid]
-        : productInfoMap[pid].price;
+        : productMap[pid].price;
     const discount = Math.round((aggregatedDiscount[pid] || 0) * 100) / 100;
-    const totalPrice = Math.max(0, Math.round((qty * unitPrice - discount) * 100) / 100);
+    const totalPrice = Math.max(
+      0,
+      Math.round((qty * unitPrice - discount) * 100) / 100
+    );
 
     updatedRows.push([
       "'" + origDate,
       "'" + origTime,
+      branchId,
       pid,
       qty,
       unitPrice,
@@ -1609,7 +2028,6 @@ function handleUpdateSaleBill_(payload, authUser) {
     ]);
   });
 
-  // เขียนทับแถวเดิมอย่างรวดเร็วโดยรักษาตำแหน่งลำดับเวลาของบิลในชีต
   const minRow = billRowIndices[0];
   const maxRow = billRowIndices[billRowIndices.length - 1];
   const isContiguous = maxRow - minRow + 1 === billRowIndices.length;
@@ -1622,118 +2040,239 @@ function handleUpdateSaleBill_(payload, authUser) {
     } else if (newCount < oldCount) {
       salesSheet.deleteRows(minRow + newCount, oldCount - newCount);
     }
-    salesSheet.getRange(minRow, 1, newCount, 12).setValues(updatedRows);
+    salesSheet.getRange(minRow, 1, newCount, 13).setValues(updatedRows);
   } else {
     for (let i = billRowIndices.length - 1; i >= 0; i--) {
       salesSheet.deleteRow(billRowIndices[i]);
     }
     const appendStart = salesSheet.getLastRow() + 1;
-    salesSheet.getRange(appendStart, 1, updatedRows.length, 12).setValues(updatedRows);
+    salesSheet
+      .getRange(appendStart, 1, updatedRows.length, 13)
+      .setValues(updatedRows);
   }
 
-  const freshSalesAll = salesSheet.getDataRange().getValues();
-  const productLookup = buildProductLookupMap_(productsSheet);
-  const updatedBill = groupSalesIntoBills_(freshSalesAll, productLookup).find(
-    (b) => b.bill_id === billId
-  );
+  invalidateSheetMemo_([SHEETS.SALES]);
+  const freshSalesAll = readSheetValues_(salesSheet);
+  const updatedBill = groupBranchSalesIntoBills_(
+    freshSalesAll,
+    branchId,
+    productMap
+  ).find((b) => b.bill_id === billId);
 
   return {
     success: true,
-    message: 'แก้ไขบิล ' + billId + ' เรียบร้อยแล้ว (บันทึกผู้แก้ไข: ' + editedBy + ')',
+    message:
+      'แก้ไขบิล ' +
+      billId +
+      ' เรียบร้อยแล้ว (บันทึกผู้แก้ไข: ' +
+      editedBy +
+      ')',
     bill: updatedBill || null,
-    initData: buildInitDataFromSheets_(ss, ['sales']),
+    initData: buildInitDataFromSheets_(ss, branchId),
   };
 }
 
-/**
- * Admin ยกเลิกบิลขาย (คืนสต็อกอัตโนมัติ และบันทึกชื่อผู้ยกเลิกไว้เป็นหลักฐาน)
- */
-function handleCancelSaleBill_(payload, authUser) {
+function handleCancelSaleBill_(ss, branchId, payload, userContext) {
   const billId = String(payload.bill_id || '').trim();
-  if (!billId) return { success: false, message: 'กรุณาระบุเลขที่บิลที่ต้องการยกเลิก' };
+  if (!billId) {
+    return { success: false, message: 'กรุณาระบุเลขที่บิลที่ต้องการยกเลิก' };
+  }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
-
-  let salesAll = readSheetValues_(salesSheet);
-  if (needsSalesMigrationInMemory_(salesAll)) {
-    ensureSalesSchema_(salesSheet);
-    salesAll = readSheetValues_(salesSheet);
-  }
+  const salesAll = readSheetValues_(salesSheet);
 
   const targetRows = [];
   let billStatus = 'completed';
 
   for (let i = 1; i < salesAll.length; i++) {
     const r = salesAll[i];
-    const pid = String(r[2] || '').trim();
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
+
     const rDate = formatSheetDate_(r[0]);
     const rTime = formatSheetTime_(r[1]);
-    const rSeller = String(r[6] || '-');
-    const rBillId = String(r[8] || '').trim() || buildFallbackBillId_(rDate, rTime, rSeller);
+    const rBillId =
+      String(r[9] || '').trim() ||
+      buildFallbackBillId_(branchId, rDate, rTime);
 
     if (rBillId === billId) {
       targetRows.push(i + 1);
-      billStatus = normalizeSaleStatus_(r[9]);
+      billStatus = normalizeSaleStatus_(r[10]);
     }
   }
 
   if (targetRows.length === 0) {
-    return { success: false, message: 'ไม่พบบิลเลขที่ ' + billId };
+    return { success: false, message: 'ไม่พบบิลเลขที่ ' + billId + ' ในสาขานี้' };
   }
   if (billStatus === 'cancelled') {
     return { success: false, message: 'บิลนี้ถูกยกเลิกไปแล้ว' };
   }
 
-  const editedBy = authUser.name || authUser.username;
-  const editedAt = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
+  const editedBy = userContext.name || userContext.username;
+  const editedAt = Utilities.formatDate(
+    new Date(),
+    TIMEZONE,
+    'yyyy-MM-dd HH:mm:ss'
+  );
 
   targetRows.forEach((rowNum) => {
     salesSheet
-      .getRange(rowNum, 9, 1, 4)
+      .getRange(rowNum, 10, 1, 4)
       .setValues([[billId, 'cancelled', editedBy, "'" + editedAt]]);
   });
 
-  const freshSalesAll = salesSheet.getDataRange().getValues();
-  const productLookup = buildProductLookupMap_(productsSheet);
-  const updatedBill = groupSalesIntoBills_(freshSalesAll, productLookup).find(
-    (b) => b.bill_id === billId
-  );
+  invalidateSheetMemo_([SHEETS.SALES]);
+  const freshSalesAll = readSheetValues_(salesSheet);
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
+  const updatedBill = groupBranchSalesIntoBills_(
+    freshSalesAll,
+    branchId,
+    productMap
+  ).find((b) => b.bill_id === billId);
 
   return {
     success: true,
     message: 'ยกเลิกบิล ' + billId + ' และคืนสต็อกสินค้าเรียบร้อยแล้ว',
     bill: updatedBill || null,
-    initData: buildInitDataFromSheets_(ss, ['sales']),
+    initData: buildInitDataFromSheets_(ss, branchId),
   };
 }
 
-/**
- * รายงานการขายตามช่วงวันที่ (รองรับทั้งโหลดทีละหน้า Server Pagination และดึงทั้งหมดเพื่อ Export CSV)
- */
-function handleGetSalesReport_(payload) {
+function handleGetStockHistory_(ss, branchId, payload) {
+  const historyType = String(payload.historyType || 'in').trim().toLowerCase();
+  const page = Math.max(1, parseInt(payload.page, 10) || 1);
+  const pageSize = Math.min(
+    100,
+    Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE)
+  );
+  const search = String(payload.search || '').trim().toLowerCase();
+
+  const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
+
+  const targetSheet =
+    historyType === 'out'
+      ? getRequiredSheet_(SHEETS.STOCK_OUT, ss)
+      : getRequiredSheet_(SHEETS.STOCK_IN, ss);
+
+  const allRows = readSheetValues_(targetSheet);
+  const matched = [];
+
+  for (let i = allRows.length - 1; i >= 1; i--) {
+    const r = allRows[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
+    if (!pid) continue;
+
+    const item = formatBranchStockHistoryRow_(
+      r,
+      historyType,
+      branchId,
+      productMap,
+      i + 1
+    );
+
+    if (search) {
+      const haystack = [
+        item.date,
+        item.product_id,
+        item.product_name,
+        item.recorded_by,
+        item.note,
+        item.reason || '',
+        item.verify_note || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (haystack.indexOf(search) === -1) continue;
+    }
+    matched.push(item);
+  }
+
+  const totalItems = matched.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+
+  return {
+    success: true,
+    items: matched.slice(startIdx, startIdx + pageSize),
+    page: safePage,
+    pageSize: pageSize,
+    totalItems: totalItems,
+    totalPages: totalPages,
+  };
+}
+
+function formatBranchStockHistoryRow_(
+  r,
+  historyType,
+  branchId,
+  productMap,
+  sheetRowNum
+) {
+  const pid = String(r[3] || '').trim();
+  const pInfo = productMap[pid] || { name: pid, category: '-' };
+
+  if (historyType === 'out') {
+    return {
+      branch_id: branchId,
+      date: formatSheetDate_(r[0]),
+      time: formatSheetTime_(r[1]),
+      product_id: pid,
+      product_name: pInfo.name,
+      category: pInfo.category,
+      qty: Number(r[4]) || 0,
+      reason: String(r[5] || '-'),
+      note: String(r[6] || ''),
+      recorded_by: String(r[7] || '-'),
+    };
+  }
+
+  const qty = Number(r[4]) || 0;
+  const origQty =
+    r[8] !== '' && r[8] !== null && r[8] !== undefined
+      ? Number(r[8]) || qty
+      : qty;
+
+  return {
+    record_id: String(r[12] || '').trim() || 'ROW_' + sheetRowNum,
+    branch_id: branchId,
+    date: formatSheetDate_(r[0]),
+    time: formatSheetTime_(r[1]),
+    product_id: pid,
+    product_name: pInfo.name,
+    category: pInfo.category,
+    qty: qty,
+    original_qty: origQty,
+    note: String(r[5] || ''),
+    recorded_by: String(r[6] || '-'),
+    status: normalizeStockInStatus_(r[7]),
+    verified_by: String(r[9] || ''),
+    verified_at: formatSheetDateTime_(r[10]),
+    verify_note: String(r[11] || ''),
+  };
+}
+
+function handleGetSalesReport_(ss, branchId, payload) {
   const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
   const startDate = String(payload.startDate || todayStr).trim();
   const endDate = String(payload.endDate || todayStr).trim();
   const exportAll = Boolean(payload.exportAll);
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
-  const pageSize = Math.min(100, Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE));
+  const pageSize = Math.min(
+    100,
+    Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE)
+  );
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSchemasFast_(ss, false);
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
 
-  let salesAll = readSheetValues_(salesSheet);
-  if (needsSalesMigrationInMemory_(salesAll)) {
-    ensureSalesSchema_(salesSheet);
-    salesAll = readSheetValues_(salesSheet);
-  }
+  const productMap = buildBranchProductLookup_(productsSheet, branchId);
+  const salesAll = readSheetValues_(salesSheet);
 
-  const productMap = buildProductLookupMap_(productsSheet);
   const records = [];
   let totalRevenue = 0;
   let totalDiscount = 0;
@@ -1743,26 +2282,29 @@ function handleGetSalesReport_(payload) {
 
   for (let i = salesAll.length - 1; i >= 1; i--) {
     const r = salesAll[i];
-    const pid = String(r[2] || '').trim();
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
 
     const rowDate = formatSheetDate_(r[0]);
     if (!rowDate || rowDate < startDate || rowDate > endDate) continue;
 
     const rowTime = formatSheetTime_(r[1]);
-    const qty = Number(r[3]) || 0;
-    const unitPrice = Number(r[4]) || 0;
-    const discount = Number(r[7]) || 0;
+    const qty = Number(r[4]) || 0;
+    const unitPrice = Number(r[5]) || 0;
+    const discount = Number(r[8]) || 0;
     const grossPrice = qty * unitPrice;
     const totalPrice =
-      r[5] !== '' && r[5] !== null && r[5] !== undefined
-        ? Number(r[5]) || 0
+      r[6] !== '' && r[6] !== null && r[6] !== undefined
+        ? Number(r[6]) || 0
         : Math.max(0, grossPrice - discount);
-    const seller = String(r[6] || '-');
-    const billId = String(r[8] || '').trim() || buildFallbackBillId_(rowDate, rowTime, seller);
-    const saleStatus = normalizeSaleStatus_(r[9]);
-    const editedBy = String(r[10] || '').trim();
-    const editedAt = formatSheetDateTime_(r[11]);
+    const seller = String(r[7] || '-');
+    const billId =
+      String(r[9] || '').trim() ||
+      buildFallbackBillId_(branchId, rowDate, rowTime);
+    const saleStatus = normalizeSaleStatus_(r[10]);
+    const editedBy = String(r[11] || '').trim();
+    const editedAt = formatSheetDateTime_(r[12]);
 
     if (saleStatus === 'completed') {
       totalRevenue += totalPrice;
@@ -1774,6 +2316,7 @@ function handleGetSalesReport_(payload) {
 
     records.push({
       bill_id: billId,
+      branch_id: branchId,
       status: saleStatus,
       edited_by: editedBy,
       edited_at: editedAt,
@@ -1798,6 +2341,7 @@ function handleGetSalesReport_(payload) {
 
   return {
     success: true,
+    branch_id: branchId,
     startDate: startDate,
     endDate: endDate,
     sales: exportAll ? records : records.slice(startIdx, startIdx + pageSize),
@@ -1817,54 +2361,97 @@ function handleGetSalesReport_(payload) {
 }
 
 /* ============================================================================
- * Bill Grouping, Fast Schema Caching & Helpers
+ * Branch Helpers & Schema Setup
  * ========================================================================== */
 
-function buildProductLookupMap_(productsSheet) {
-  const productMap = {};
+function buildBranchProductLookup_(productsSheet, branchId) {
+  const map = {};
   const prodAll = readSheetValues_(productsSheet);
   for (let i = 1; i < prodAll.length; i++) {
     const r = prodAll[i];
     const pid = String(r[0] || '').trim();
-    if (!pid) continue;
-    productMap[pid] = {
-      name: String(r[1] || '').trim(),
-      category: String(r[2] || 'ทั่วไป').trim() || 'ทั่วไป',
-      price: Number(r[3]) || 0,
+    const bid = String(r[1] || '').trim();
+    if (!pid || bid !== branchId) continue;
+    map[pid] = {
+      product_id: pid,
+      branch_id: bid,
+      name: String(r[2] || '').trim(),
+      category: String(r[3] || 'ทั่วไป').trim() || 'ทั่วไป',
+      price: Number(r[4]) || 0,
+      status:
+        String(r[5] || 'active').trim().toLowerCase() === 'inactive'
+          ? 'inactive'
+          : 'active',
     };
   }
-  return productMap;
+  return map;
 }
 
-function groupSalesIntoBills_(salesAll, productMap) {
+function computeBranchAvailableStockMap_(branchId, stockInAll, salesAll, outAll) {
+  const stockMap = {};
+
+  for (let i = 1; i < stockInAll.length; i++) {
+    const r = stockInAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
+    if (pid && normalizeStockInStatus_(r[7]) === 'verified') {
+      stockMap[pid] = (stockMap[pid] || 0) + (Number(r[4]) || 0);
+    }
+  }
+
+  for (let i = 1; i < salesAll.length; i++) {
+    const r = salesAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
+    if (pid && normalizeSaleStatus_(r[10]) === 'completed') {
+      stockMap[pid] = (stockMap[pid] || 0) - (Number(r[4]) || 0);
+    }
+  }
+
+  for (let i = 1; i < outAll.length; i++) {
+    const r = outAll[i];
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
+    if (pid) {
+      stockMap[pid] = (stockMap[pid] || 0) - (Number(r[4]) || 0);
+    }
+  }
+
+  return stockMap;
+}
+
+function groupBranchSalesIntoBills_(salesAll, branchId, productMap) {
   const billMap = {};
   const billOrder = [];
 
-  // วนจากล่างขึ้นบนเพื่อให้บิลล่าสุดขึ้นก่อน
   for (let i = salesAll.length - 1; i >= 1; i--) {
     const r = salesAll[i];
-    const pid = String(r[2] || '').trim();
+    if (String(r[2] || '').trim() !== branchId) continue;
+    const pid = String(r[3] || '').trim();
     if (!pid) continue;
 
     const rowDate = formatSheetDate_(r[0]);
     const rowTime = formatSheetTime_(r[1]);
-    const qty = Number(r[3]) || 0;
-    const unitPrice = Number(r[4]) || 0;
-    const discount = Number(r[7]) || 0;
+    const qty = Number(r[4]) || 0;
+    const unitPrice = Number(r[5]) || 0;
+    const discount = Number(r[8]) || 0;
     const grossPrice = qty * unitPrice;
     const totalPrice =
-      r[5] !== '' && r[5] !== null && r[5] !== undefined
-        ? Number(r[5]) || 0
+      r[6] !== '' && r[6] !== null && r[6] !== undefined
+        ? Number(r[6]) || 0
         : Math.max(0, grossPrice - discount);
-    const seller = String(r[6] || '-');
-    const billId = String(r[8] || '').trim() || buildFallbackBillId_(rowDate, rowTime, seller);
-    const saleStatus = normalizeSaleStatus_(r[9]);
-    const editedBy = String(r[10] || '').trim();
-    const editedAt = formatSheetDateTime_(r[11]);
+    const seller = String(r[7] || '-');
+    const billId =
+      String(r[9] || '').trim() ||
+      buildFallbackBillId_(branchId, rowDate, rowTime);
+    const saleStatus = normalizeSaleStatus_(r[10]);
+    const editedBy = String(r[11] || '').trim();
+    const editedAt = formatSheetDateTime_(r[12]);
 
     if (!billMap[billId]) {
       billMap[billId] = {
         bill_id: billId,
+        branch_id: branchId,
         date: rowDate,
         time: rowTime,
         seller: seller,
@@ -1908,32 +2495,111 @@ function groupSalesIntoBills_(salesAll, productMap) {
   return billOrder.map((id) => billMap[id]);
 }
 
-function generateNextBillId_(salesAll, dateStr) {
+function generateNextBillId_(salesAll, branchId, dateStr) {
   const compactDate = dateStr.replace(/-/g, '');
-  const prefix = 'B' + compactDate + '-';
+  const prefix = branchId + '-B' + compactDate + '-';
   let maxSeq = 0;
 
   for (let i = 1; i < salesAll.length; i++) {
-    const bid = String(salesAll[i][8] || '').trim();
+    const bid = String(salesAll[i][9] || '').trim();
     if (bid.indexOf(prefix) === 0) {
       const num = parseInt(bid.slice(prefix.length), 10);
       if (!isNaN(num) && num > maxSeq) maxSeq = num;
     }
   }
-
   return prefix + Utilities.formatString('%03d', maxSeq + 1);
 }
 
-function buildFallbackBillId_(dateStr, timeStr, seller) {
+function buildFallbackBillId_(branchId, dateStr, timeStr) {
   const d = String(dateStr || '').replace(/-/g, '');
   const t = String(timeStr || '').replace(/:/g, '');
-  return 'B' + (d || '00000000') + '-' + (t || '000000');
+  return branchId + '-B' + (d || '00000000') + '-' + (t || '000000');
 }
 
-function normalizeSaleStatus_(rawStatus) {
-  const s = String(rawStatus || '').trim().toLowerCase();
-  if (s === 'cancelled') return 'cancelled';
-  return 'completed';
+function findStockInRowById_(stockInSheet, branchId, recordId) {
+  const allRows = readSheetValues_(stockInSheet);
+  for (let i = 1; i < allRows.length; i++) {
+    if (String(allRows[i][2] || '').trim() !== branchId) continue;
+    const rowId = String(allRows[i][12] || '').trim() || 'ROW_' + (i + 1);
+    if (rowId === recordId) {
+      return {
+        rowIndex: i + 1,
+        rowValues: allRows[i],
+      };
+    }
+  }
+  return null;
+}
+
+function ensureBranchesSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEETS.BRANCHES);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEETS.BRANCHES, 0);
+    sheet
+      .getRange(1, 1, 1, BRANCH_HEADERS.length)
+      .setValues([BRANCH_HEADERS])
+      .setFontWeight('bold');
+    sheet
+      .getRange(2, 1, 1, 4)
+      .setValues([['BR01', 'สาขาหลัก', 'สาขาเริ่มต้นของระบบ', 'active']]);
+    invalidateSheetMemo_([SHEETS.BRANCHES]);
+  } else if (sheet.getLastRow() < 2) {
+    sheet
+      .getRange(1, 1, 1, BRANCH_HEADERS.length)
+      .setValues([BRANCH_HEADERS])
+      .setFontWeight('bold');
+    sheet
+      .getRange(2, 1, 1, 4)
+      .setValues([['BR01', 'สาขาหลัก', 'สาขาเริ่มต้นของระบบ', 'active']]);
+    invalidateSheetMemo_([SHEETS.BRANCHES]);
+  }
+  return sheet;
+}
+
+function ensureSheetHeadersOnly_(ss, sheetName, expectedHeaders) {
+  let sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    sheet
+      .getRange(1, 1, 1, expectedHeaders.length)
+      .setValues([expectedHeaders])
+      .setFontWeight('bold');
+    invalidateSheetMemo_([sheetName]);
+    return sheet;
+  }
+
+  const cur = sheet.getRange(1, 1, 1, expectedHeaders.length).getValues()[0];
+  let mismatch = false;
+  for (let i = 0; i < expectedHeaders.length; i++) {
+    if (String(cur[i] || '').trim() !== expectedHeaders[i]) {
+      mismatch = true;
+      break;
+    }
+  }
+  if (mismatch) {
+    sheet
+      .getRange(1, 1, 1, expectedHeaders.length)
+      .setValues([expectedHeaders])
+      .setFontWeight('bold');
+    invalidateSheetMemo_([sheetName]);
+  }
+  return sheet;
+}
+
+function ensureProductFormulas_(productsSheet) {
+  const formulas = productsSheet.getRange('G2:J2').getFormulas()[0];
+  if (String(formulas[0] || '').indexOf('stock_in!E2:E') === -1) {
+    productsSheet.getRange('G2').setFormula(FORMULA_TOTAL_IN);
+  }
+  if (String(formulas[1] || '').indexOf('sales!E2:E') === -1) {
+    productsSheet.getRange('H2').setFormula(FORMULA_TOTAL_SOLD);
+  }
+  if (String(formulas[2] || '').indexOf('G2:G-H2:H-J2:J') === -1) {
+    productsSheet.getRange('I2').setFormula(FORMULA_STOCK_BAL);
+  }
+  if (String(formulas[3] || '').indexOf('stock_out!E2:E') === -1) {
+    productsSheet.getRange('J2').setFormula(FORMULA_TOTAL_OUT);
+  }
 }
 
 function ensureSchemasFast_(ss, forceCheck) {
@@ -1942,128 +2608,20 @@ function ensureSchemasFast_(ss, forceCheck) {
     return;
   }
 
-  ensureStockOutSheet_(ss);
-  const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
-  const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
-  const salesSheet = getRequiredSheet_(SHEETS.SALES, ss);
-
-  ensureProductsSchema_(productsSheet);
-  ensureStockInSchema_(stockInSheet);
-  ensureSalesSchema_(salesSheet);
+  ensureBranchesSheet_(ss);
+  // รักษาข้อมูลใน users ไว้ทั้งหมด เพียงเติมหัวคอลัมน์ F1 = branch_ids
+  ensureSheetHeadersOnly_(ss, SHEETS.USERS, USER_HEADERS);
+  const productsSheet = ensureSheetHeadersOnly_(
+    ss,
+    SHEETS.PRODUCTS,
+    PRODUCT_HEADERS
+  );
+  ensureSheetHeadersOnly_(ss, SHEETS.STOCK_IN, STOCK_IN_HEADERS);
+  ensureSheetHeadersOnly_(ss, SHEETS.SALES, SALES_HEADERS);
+  ensureSheetHeadersOnly_(ss, SHEETS.STOCK_OUT, STOCK_OUT_HEADERS);
   ensureProductFormulas_(productsSheet);
 
   cache.put(SCHEMA_CACHE_KEY, '1', TOKEN_TTL_SECONDS);
-}
-
-function needsProductsMigrationInMemory_(productAll) {
-  if (!productAll || productAll.length === 0) return true;
-  const h0 = String(productAll[0][0] || '').trim().toLowerCase();
-  if (h0 === 'name' || h0 === 'id' || h0 === '') return true;
-  for (let i = 1; i < productAll.length; i++) {
-    const idStr = String(productAll[i][0] || '').trim();
-    const nameStr = String(productAll[i][1] || '').trim();
-    if (!idStr && nameStr) return true;
-  }
-  return false;
-}
-
-function needsStockInMigrationInMemory_(stockInAll) {
-  if (!stockInAll || stockInAll.length === 0) return true;
-  if ((stockInAll[0] || []).length < 12) return true;
-  for (let i = 1; i < stockInAll.length; i++) {
-    const pid = String(stockInAll[i][2] || '').trim();
-    if (!pid) continue;
-    if (!String(stockInAll[i][6] || '').trim() || !String(stockInAll[i][11] || '').trim()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function needsSalesMigrationInMemory_(salesAll) {
-  if (!salesAll || salesAll.length === 0) return true;
-  if ((salesAll[0] || []).length < 12 || String(salesAll[0][8] || '').trim() !== 'bill_id') {
-    return true;
-  }
-  for (let i = 1; i < salesAll.length; i++) {
-    const pid = String(salesAll[i][2] || '').trim();
-    if (!pid) continue;
-    if (!String(salesAll[i][8] || '').trim() || !String(salesAll[i][9] || '').trim()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function ensureSalesSchema_(salesSheet) {
-  invalidateSheetMemo_(['sales']);
-  const headerRange = salesSheet.getRange(1, 1, 1, SALES_HEADERS.length);
-  const currentHeaders = headerRange.getValues()[0];
-  let needHeaderUpdate = false;
-
-  for (let i = 0; i < SALES_HEADERS.length; i++) {
-    if (String(currentHeaders[i] || '').trim() !== SALES_HEADERS[i]) {
-      needHeaderUpdate = true;
-      break;
-    }
-  }
-  if (needHeaderUpdate) {
-    headerRange.setValues([SALES_HEADERS]).setFontWeight('bold');
-  }
-
-  const lastRow = salesSheet.getLastRow();
-  if (lastRow < 2) return;
-
-  const dataRange = salesSheet.getRange(2, 1, lastRow - 1, SALES_HEADERS.length);
-  const rows = dataRange.getValues();
-  let updatedLegacy = false;
-
-  // จัดกลุ่มบิลเก่าที่ยังไม่มี bill_id โดยอิงจาก date + time + seller
-  const legacyGroupBillMap = {};
-  const seqPerDate = {};
-
-  for (let i = 0; i < rows.length; i++) {
-    const pid = String(rows[i][2] || '').trim();
-    if (!pid) continue;
-
-    const rDate = formatSheetDate_(rows[i][0]);
-    const rTime = formatSheetTime_(rows[i][1]);
-    const rSeller = String(rows[i][6] || '-');
-    const compactDate = (rDate || '00000000').replace(/-/g, '');
-    const existingBid = String(rows[i][8] || '').trim();
-
-    if (existingBid) {
-      const prefix = 'B' + compactDate + '-';
-      if (existingBid.indexOf(prefix) === 0) {
-        const n = parseInt(existingBid.slice(prefix.length), 10);
-        if (!isNaN(n) && n > (seqPerDate[compactDate] || 0)) {
-          seqPerDate[compactDate] = n;
-        }
-      }
-    } else {
-      const groupKey = rDate + '|' + rTime + '|' + rSeller;
-      if (!legacyGroupBillMap[groupKey]) {
-        seqPerDate[compactDate] = (seqPerDate[compactDate] || 0) + 1;
-        legacyGroupBillMap[groupKey] =
-          'B' + compactDate + '-' + Utilities.formatString('%03d', seqPerDate[compactDate]);
-      }
-      rows[i][8] = legacyGroupBillMap[groupKey];
-      updatedLegacy = true;
-    }
-
-    if (rows[i][7] === '' || rows[i][7] === null) {
-      rows[i][7] = 0;
-      updatedLegacy = true;
-    }
-    if (!String(rows[i][9] || '').trim()) {
-      rows[i][9] = 'completed';
-      updatedLegacy = true;
-    }
-  }
-
-  if (updatedLegacy) {
-    dataRange.setValues(rows);
-  }
 }
 
 function normalizeRole_(rawRole) {
@@ -2082,137 +2640,30 @@ function forbiddenResponse_(userRole) {
   return {
     success: false,
     code: 'FORBIDDEN',
-    message: 'สิทธิ์ผู้ใช้งานของคุณ (' + userRole + ') ไม่ได้รับอนุญาตให้ทำรายการนี้',
+    message:
+      'สิทธิ์ผู้ใช้งานของคุณ (' +
+      userRole +
+      ') ไม่ได้รับอนุญาตให้ทำรายการนี้',
   };
 }
 
-function computeAvailableStockMap_(stockInSheet, salesSheet, stockOutSheet) {
-  return computeAvailableStockMapFromValues_(
-    readSheetValues_(stockInSheet),
-    readSheetValues_(salesSheet),
-    stockOutSheet ? readSheetValues_(stockOutSheet) : []
-  );
-}
-
-function computeAvailableStockMapFromValues_(stockInAll, salesAll, outAll) {
-  const stockMap = {};
-
-  for (let i = 1; i < stockInAll.length; i++) {
-    const r = stockInAll[i];
-    const pid = String(r[2] || '').trim();
-    const q = Number(r[3]) || 0;
-    const st = normalizeStockInStatus_(r[6]);
-    if (pid && st === 'verified') {
-      stockMap[pid] = (stockMap[pid] || 0) + q;
-    }
-  }
-
-  for (let i = 1; i < salesAll.length; i++) {
-    const r = salesAll[i];
-    const pid = String(r[2] || '').trim();
-    if (pid && normalizeSaleStatus_(r[9]) === 'completed') {
-      stockMap[pid] = (stockMap[pid] || 0) - (Number(r[3]) || 0);
-    }
-  }
-
-  if (outAll && outAll.length > 1) {
-    for (let i = 1; i < outAll.length; i++) {
-      const r = outAll[i];
-      const pid = String(r[2] || '').trim();
-      if (pid) stockMap[pid] = (stockMap[pid] || 0) - (Number(r[3]) || 0);
-    }
-  }
-
-  return stockMap;
-}
-
 function normalizeStockInStatus_(rawStatus) {
-  const s = String(rawStatus || '').trim().toLowerCase();
-  if (s === 'pending') return 'pending';
-  return 'verified';
+  return String(rawStatus || '').trim().toLowerCase() === 'pending'
+    ? 'pending'
+    : 'verified';
 }
 
-function ensureStockOutSheet_(ss) {
-  const spreadsheet = ss || SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = spreadsheet.getSheetByName(SHEETS.STOCK_OUT);
-  if (!sheet) {
-    sheet = spreadsheet.insertSheet(SHEETS.STOCK_OUT);
-    sheet
-      .getRange(1, 1, 1, STOCK_OUT_HEADERS.length)
-      .setValues([STOCK_OUT_HEADERS])
-      .setFontWeight('bold');
-  } else if (sheet.getLastRow() < 1) {
-    sheet
-      .getRange(1, 1, 1, STOCK_OUT_HEADERS.length)
-      .setValues([STOCK_OUT_HEADERS])
-      .setFontWeight('bold');
-  }
-  return sheet;
-}
-
-function ensureStockInSchema_(stockInSheet) {
-  invalidateSheetMemo_(['stock_in']);
-  const headerRange = stockInSheet.getRange(1, 1, 1, STOCK_IN_HEADERS.length);
-  const currentHeaders = headerRange.getValues()[0];
-  let needHeaderUpdate = false;
-
-  for (let i = 0; i < STOCK_IN_HEADERS.length; i++) {
-    if (String(currentHeaders[i] || '').trim() !== STOCK_IN_HEADERS[i]) {
-      needHeaderUpdate = true;
-      break;
-    }
-  }
-  if (needHeaderUpdate) {
-    headerRange.setValues([STOCK_IN_HEADERS]).setFontWeight('bold');
-  }
-
-  const lastRow = stockInSheet.getLastRow();
-  if (lastRow < 2) return;
-
-  const dataRange = stockInSheet.getRange(2, 1, lastRow - 1, 12);
-  const rows = dataRange.getValues();
-  let updatedLegacy = false;
-
-  for (let i = 0; i < rows.length; i++) {
-    const pid = String(rows[i][2] || '').trim();
-    if (!pid) continue;
-
-    if (!String(rows[i][6] || '').trim()) {
-      rows[i][6] = 'verified';
-      updatedLegacy = true;
-    }
-    if (rows[i][7] === '' || rows[i][7] === null) {
-      rows[i][7] = Number(rows[i][3]) || 0;
-      updatedLegacy = true;
-    }
-    if (!String(rows[i][11] || '').trim()) {
-      rows[i][11] = Utilities.getUuid();
-      updatedLegacy = true;
-    }
-  }
-
-  if (updatedLegacy) {
-    dataRange.setValues(rows);
-  }
-}
-
-function findStockInRowById_(stockInSheet, recordId) {
-  const allRows = readSheetValues_(stockInSheet);
-  for (let i = 1; i < allRows.length; i++) {
-    const rowId = String(allRows[i][11] || '').trim() || 'ROW_' + (i + 1);
-    if (rowId === recordId) {
-      return {
-        rowIndex: i + 1,
-        rowValues: allRows[i],
-      };
-    }
-  }
-  return null;
+function normalizeSaleStatus_(rawStatus) {
+  return String(rawStatus || '').trim().toLowerCase() === 'cancelled'
+    ? 'cancelled'
+    : 'completed';
 }
 
 function verifyToken_(token) {
   if (!token) return null;
-  const cached = CacheService.getScriptCache().get('AUTH_' + String(token).trim());
+  const cached = CacheService.getScriptCache().get(
+    'AUTH_' + String(token).trim()
+  );
   if (!cached) return null;
   try {
     return JSON.parse(cached);
@@ -2250,127 +2701,20 @@ function getRequiredSheet_(name, ss) {
   const sheet = spreadsheet.getSheetByName(name);
   if (!sheet) {
     throw new Error(
-      'ไม่พบแท็บชีตชื่อ "' + name + '" กรุณาสร้างแท็บให้ครบ หรือรันฟังก์ชัน setupSheets()'
+      'ไม่พบแท็บชีตชื่อ "' +
+        name +
+        '" กรุณาสร้างแท็บให้ครบ หรือรันฟังก์ชัน setupSheets()'
     );
   }
   return sheet;
 }
 
-function ensureProductsSchema_(productsSheet) {
-  invalidateSheetMemo_(['products']);
-  const lastRow = productsSheet.getLastRow();
-  if (lastRow < 1) {
-    productsSheet
-      .getRange(1, 1, 1, PRODUCT_HEADERS.length)
-      .setValues([PRODUCT_HEADERS])
-      .setFontWeight('bold');
-    return;
-  }
-
-  const headerRow = productsSheet.getRange(1, 1, 1, 5).getValues()[0];
-  const h0 = String(headerRow[0] || '').trim().toLowerCase();
-  const h1 = String(headerRow[1] || '').trim().toLowerCase();
-
-  if (h0 === 'name' && (h1 === 'type' || h1 === 'category')) {
-    const convertedRows = [];
-    if (lastRow >= 2) {
-      const rawData = productsSheet.getRange(2, 1, lastRow - 1, 4).getValues();
-      let seq = 1;
-      for (let i = 0; i < rawData.length; i++) {
-        const pName = String(rawData[i][0] || '').trim();
-        if (!pName) {
-          convertedRows.push(['', '', '', '', '']);
-          continue;
-        }
-        const pType = String(rawData[i][1] || 'ทั่วไป').trim() || 'ทั่วไป';
-        const pPrice = Number(rawData[i][2]) || 0;
-        const pStatus =
-          String(rawData[i][3] || 'active').trim().toLowerCase() === 'inactive'
-            ? 'inactive'
-            : 'active';
-        const genId = 'P' + Utilities.formatString('%03d', seq++);
-        convertedRows.push([genId, pName, pType, pPrice, pStatus]);
-      }
-    }
-
-    productsSheet
-      .getRange(1, 1, 1, PRODUCT_HEADERS.length)
-      .setValues([PRODUCT_HEADERS])
-      .setFontWeight('bold');
-
-    if (convertedRows.length > 0) {
-      productsSheet.getRange(2, 1, convertedRows.length, 5).setValues(convertedRows);
-    }
-    return;
-  }
-
-  if (h0 === 'id') {
-    productsSheet.getRange(1, 1).setValue('product_id').setFontWeight('bold');
-  }
-
-  if (lastRow >= 2) {
-    const dataRange = productsSheet.getRange(2, 1, lastRow - 1, 5);
-    const rows = dataRange.getValues();
-    let maxNum = 0;
-
-    rows.forEach((r) => {
-      const idStr = String(r[0] || '').trim();
-      const match = idStr.match(/^P(\d+)$/i);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    });
-
-    let changed = false;
-    for (let i = 0; i < rows.length; i++) {
-      const idStr = String(rows[i][0] || '').trim();
-      const nameStr = String(rows[i][1] || '').trim();
-      if (!idStr && nameStr) {
-        maxNum += 1;
-        rows[i][0] = 'P' + Utilities.formatString('%03d', maxNum);
-        if (!String(rows[i][4] || '').trim()) {
-          rows[i][4] = 'active';
-        }
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      dataRange.setValues(rows);
-    }
-  }
-}
-
-function ensureProductFormulas_(productsSheet) {
-  const i1Header = String(productsSheet.getRange('I1').getValue() || '').trim();
-  if (i1Header !== 'total_out') {
-    productsSheet.getRange('I1').setValue('total_out').setFontWeight('bold');
-  }
-
-  const formulas = productsSheet.getRange('F2:I2').getFormulas()[0];
-  const f2 = String(formulas[0] || '').trim();
-  const g2 = String(formulas[1] || '').trim();
-  const h2 = String(formulas[2] || '').trim();
-  const i2 = String(formulas[3] || '').trim();
-
-  if (!f2 || f2.indexOf('verified') === -1) {
-    productsSheet.getRange('F2').setFormula(VERIFIED_TOTAL_IN_FORMULA);
-  }
-  if (!g2 || g2.indexOf('completed') === -1) {
-    productsSheet.getRange('G2').setFormula(COMPLETED_TOTAL_SOLD_FORMULA);
-  }
-  if (!i2) {
-    productsSheet.getRange('I2').setFormula(TOTAL_OUT_FORMULA);
-  }
-  if (!h2 || h2.indexOf('I2:I') === -1) {
-    productsSheet.getRange('H2').setFormula(STOCK_BALANCE_FORMULA);
-  }
-}
-
 function formatSheetDate_(val) {
   if (!val) return '';
-  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+  if (
+    Object.prototype.toString.call(val) === '[object Date]' &&
+    !isNaN(val.getTime())
+  ) {
     return Utilities.formatDate(val, TIMEZONE, 'yyyy-MM-dd');
   }
   const str = String(val).trim();
@@ -2384,7 +2728,10 @@ function formatSheetDate_(val) {
 
 function formatSheetTime_(val) {
   if (!val) return '';
-  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+  if (
+    Object.prototype.toString.call(val) === '[object Date]' &&
+    !isNaN(val.getTime())
+  ) {
     return Utilities.formatDate(val, TIMEZONE, 'HH:mm:ss');
   }
   return String(val).trim();
@@ -2392,7 +2739,10 @@ function formatSheetTime_(val) {
 
 function formatSheetDateTime_(val) {
   if (!val) return '';
-  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+  if (
+    Object.prototype.toString.call(val) === '[object Date]' &&
+    !isNaN(val.getTime())
+  ) {
     return Utilities.formatDate(val, TIMEZONE, 'yyyy-MM-dd HH:mm:ss');
   }
   return String(val).trim();
@@ -2404,50 +2754,42 @@ function jsonResponse_(obj) {
   );
 }
 
+/**
+ * ฟังก์ชันตั้งค่าหัวตารางเริ่มต้นทั้ง 6 แท็บ (ไม่ลบข้อมูลในแท็บ users เดิม)
+ */
 function setupSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-  const configs = [
-    {
-      name: SHEETS.USERS,
-      headers: ['username', 'password_hash', 'name', 'role', 'status'],
-    },
-    {
-      name: SHEETS.PRODUCTS,
-      headers: PRODUCT_HEADERS,
-    },
-    {
-      name: SHEETS.STOCK_IN,
-      headers: STOCK_IN_HEADERS,
-    },
-    {
-      name: SHEETS.SALES,
-      headers: SALES_HEADERS,
-    },
-    {
-      name: SHEETS.STOCK_OUT,
-      headers: STOCK_OUT_HEADERS,
-    },
-  ];
-
-  configs.forEach((cfg) => {
-    let sheet = ss.getSheetByName(cfg.name);
-    if (!sheet) {
-      sheet = ss.insertSheet(cfg.name);
-    }
-    sheet.getRange(1, 1, 1, cfg.headers.length).setValues([cfg.headers]).setFontWeight('bold');
-  });
-
   ensureSchemasFast_(ss, true);
 
   const usersSheet = ss.getSheetByName(SHEETS.USERS);
   if (usersSheet.getLastRow() < 2) {
     usersSheet
-      .getRange(2, 1, 3, 5)
+      .getRange(2, 1, 3, 6)
       .setValues([
-        ['admin', sha256Hex_('123456'), 'ผู้ดูแลระบบ Sirigreen', 'admin', 'active'],
-        ['sale01', sha256Hex_('123456'), 'พนักงานขาย', 'sale', 'active'],
-        ['pack01', sha256Hex_('123456'), 'ฝ่ายแพ็ค/คลังสินค้า', 'pack', 'active'],
+        [
+          'admin',
+          sha256Hex_('123456'),
+          'ผู้ดูแลระบบ Sirigreen',
+          'admin',
+          'active',
+          '',
+        ],
+        [
+          'sale01',
+          sha256Hex_('123456'),
+          'พนักงานขาย',
+          'sale',
+          'active',
+          'BR01',
+        ],
+        [
+          'pack01',
+          sha256Hex_('123456'),
+          'ฝ่ายแพ็ค/คลังสินค้า',
+          'pack',
+          'active',
+          'BR01',
+        ],
       ]);
   }
 }

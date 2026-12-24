@@ -10,6 +10,7 @@ import {
   Package,
   CheckCircle2,
   EyeOff,
+  Copy,
 } from 'lucide-react';
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
@@ -19,6 +20,9 @@ const SUGGESTED_TYPES = ['พร้อมทาน', 'สลัด', 'ผัก/
 export default function ProductsPage({
   products,
   setProducts,
+  isAdmin = false,
+  branches = [],
+  activeBranch = null,
   beginMutation,
   endMutation,
   registerModalClose,
@@ -32,18 +36,29 @@ export default function ProductsPage({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  // สถานะ Modal เพิ่ม/แก้ไขสินค้า
+  // สถานะ Modal เพิ่ม/แก้ไขสินค้า และคัดลอกสินค้าข้ามสาขา
   const [modalOpen, setModalOpen] = useState(false);
+  const [copyModalOpen, setCopyModalOpen] = useState(false);
+  const [copySourceBranchId, setCopySourceBranchId] = useState('');
+  const [copyingProducts, setCopyingProducts] = useState(false);
+
+  const otherBranches = useMemo(
+    () =>
+      branches.filter((b) => b.branch_id !== activeBranch?.branch_id),
+    [branches, activeBranch?.branch_id]
+  );
 
   useEffect(() => {
     if (!registerModalClose) return;
     if (modalOpen) {
       registerModalClose(() => setModalOpen(false));
+    } else if (copyModalOpen) {
+      registerModalClose(() => setCopyModalOpen(false));
     } else {
       registerModalClose(null);
     }
     return () => registerModalClose(null);
-  }, [modalOpen, registerModalClose]);
+  }, [modalOpen, copyModalOpen, registerModalClose]);
   const [keepAdding, setKeepAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [togglingId, setTogglingId] = useState(null);
@@ -417,14 +432,30 @@ export default function ProductsPage({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm shadow-emerald-600/20 transition shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>เพิ่มสินค้าใหม่</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isAdmin && otherBranches.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setCopySourceBranchId(otherBranches[0]?.branch_id || '');
+                setCopyModalOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-sm font-semibold transition"
+            >
+              <Copy className="w-4 h-4" />
+              <span>คัดลอกจากสาขาอื่น</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm shadow-emerald-600/20 transition"
+          >
+            <Plus className="w-4 h-4" />
+            <span>เพิ่มสินค้าใหม่</span>
+          </button>
+        </div>
       </div>
 
       {/* ตารางสินค้า */}
@@ -449,10 +480,10 @@ export default function ProductsPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && products.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={7} className="px-5 py-12 text-center text-slate-400">
-                    กำลังโหลดรายการสินค้า...
+                    กำลังโหลดรายการสินค้าของสาขา...
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (
@@ -735,6 +766,87 @@ export default function ProductsPage({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal คัดลอกโครงรายการสินค้าจากสาขาอื่น */}
+      {copyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-800 text-base">
+                คัดลอกรายการสินค้าจากสาขาอื่น
+              </h3>
+              <button
+                type="button"
+                disabled={copyingProducts}
+                onClick={() => setCopyModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              ระบบจะคัดลอกชื่อ ประเภท และราคาสินค้าจากสาขาต้นทาง มาสร้างเป็นรายการแยกอิสระใน{' '}
+              <strong>{activeBranch?.name}</strong> (ข้ามชื่อที่มีอยู่แล้ว และหลังจากคัดลอกสามารถปรับราคาแยกตามสาขาได้อย่างอิสระ)
+            </p>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                เลือกสาขาต้นทาง
+              </label>
+              <select
+                value={copySourceBranchId}
+                disabled={copyingProducts}
+                onChange={(e) => setCopySourceBranchId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                {otherBranches.map((b) => (
+                  <option key={b.branch_id} value={b.branch_id}>
+                    {b.name} ({b.branch_id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={copyingProducts}
+                onClick={() => setCopyModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={copyingProducts || !copySourceBranchId}
+                onClick={async () => {
+                  setCopyingProducts(true);
+                  try {
+                    const res = await api.copyBranchProducts(copySourceBranchId);
+                    if (res && res.success) {
+                      showToast(res.message || 'คัดลอกรายการสินค้าสำเร็จ');
+                      setCopyModalOpen(false);
+                      await onRefresh(res.initData);
+                    } else {
+                      showToast(res?.message || 'คัดลอกสินค้าไม่สำเร็จ', 'error');
+                    }
+                  } catch (err) {
+                    if (err?.code !== 'UNAUTHORIZED') {
+                      showToast(err?.message || 'เกิดข้อผิดพลาด', 'error');
+                    }
+                  } finally {
+                    setCopyingProducts(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm disabled:opacity-60"
+              >
+                {copyingProducts && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>ยืนยันคัดลอกสินค้า</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

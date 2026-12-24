@@ -23,8 +23,11 @@ export default function LoginPage({ onLoginSuccess, initialNotice }) {
     try {
       const res = await api.login(trimmedUser, password);
       if (res && res.success && res.token && res.user) {
-        saveStoredSession(res.token, res.user);
-        onLoginSuccess(res.user, res.initData);
+        const branches = Array.isArray(res.branches) ? res.branches : [];
+        const autoBranch =
+          branches.length === 1 ? branches[0] : res.autoBranch || null;
+        saveStoredSession(res.token, res.user, branches, autoBranch);
+        onLoginSuccess(res.user, branches, autoBranch, res.initData);
       } else {
         setErrorMsg(res?.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
       }

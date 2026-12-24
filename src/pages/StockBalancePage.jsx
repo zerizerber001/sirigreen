@@ -239,10 +239,10 @@ export default function StockBalancePage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && products.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={8} className="px-5 py-12 text-center text-slate-400">
-                    กำลังโหลดข้อมูลสต็อค...
+                    กำลังโหลดข้อมูลสต็อคของสาขา...
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (

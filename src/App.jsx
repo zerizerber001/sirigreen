@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { CheckCircle2, AlertTriangle, X } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, X, Loader2 } from 'lucide-react';
 import {
   api,
   getStoredSession,
+  saveStoredBranches,
+  saveStoredActiveBranch,
   clearStoredSession,
   setUnauthorizedHandler,
 } from './services/api';
 import LoginPage from './components/LoginPage';
+import BranchSelectPage from './components/BranchSelectPage';
 import Sidebar, {
   MENU_ITEMS,
   normalizeRole,
@@ -23,6 +26,7 @@ import SalesBillsPage from './pages/SalesBillsPage';
 import StockBalancePage from './pages/StockBalancePage';
 import StockOutPage from './pages/StockOutPage';
 import SalesReportPage from './pages/SalesReportPage';
+import BranchManagementPage from './pages/BranchManagementPage';
 
 function getInitialMenuFromHashOrRole(userObj) {
   if (!userObj) return 'home';
@@ -33,10 +37,6 @@ function getInitialMenuFromHashOrRole(userObj) {
   return getDefaultMenuForRole(userObj.role);
 }
 
-/**
- * ตรวจว่าเป็นหน้าจอมือถือแนวตั้ง แท็บเล็ตเล็ก หรือโทรศัพท์แนวนอน (ความสูงน้อยกว่า 560px)
- * เพื่อให้พับเก็บ Sidebar อัตโนมัติทั้งแนวตั้งและแนวนอนของโทรศัพท์
- */
 function checkIsCompactViewport() {
   if (typeof window === 'undefined') return false;
   const isPhoneLandscape =
@@ -44,18 +44,39 @@ function checkIsCompactViewport() {
   return window.innerWidth < 1024 || isPhoneLandscape;
 }
 
+const EMPTY_SUMMARY = {
+  todaySalesAmount: 0,
+  todayDiscountAmount: 0,
+  todayBillsCount: 0,
+  todayRowsCount: 0,
+  todayItemsQty: 0,
+  totalProducts: 0,
+  lowStockCount: 0,
+  pendingStockInCount: 0,
+};
+
 export default function App() {
-  const [user, setUser] = useState(() => getStoredSession()?.user || null);
+  const initialSession = getStoredSession();
+
+  const [user, setUser] = useState(() => initialSession?.user || null);
+  const [branches, setBranches] = useState(
+    () => initialSession?.branches || []
+  );
+  const [activeBranch, setActiveBranch] = useState(
+    () => initialSession?.activeBranch || null
+  );
+  const [loadingBranches, setLoadingBranches] = useState(false);
+
   const [loginNotice, setLoginNotice] = useState('');
   const [activeMenu, setActiveMenu] = useState(() =>
-    getInitialMenuFromHashOrRole(getStoredSession()?.user)
+    getInitialMenuFromHashOrRole(initialSession?.user)
   );
   const [isCompact, setIsCompact] = useState(() => checkIsCompactViewport());
   const [sidebarOpen, setSidebarOpen] = useState(
     () => !checkIsCompactViewport()
   );
 
-  // ข้อมูลหลักจาก Google Sheets
+  // ข้อมูลหลักของสาขาที่กำลังทำงาน
   const [products, setProducts] = useState([]);
   const [pendingStockIn, setPendingStockIn] = useState([]);
   const [recentStockIn, setRecentStockIn] = useState([]);
@@ -63,23 +84,13 @@ export default function App() {
   const [recentStockOut, setRecentStockOut] = useState([]);
   const [totalStockOutCount, setTotalStockOutCount] = useState(0);
   const [todaySales, setTodaySales] = useState([]);
-  const [summary, setSummary] = useState({
-    todaySalesAmount: 0,
-    todayBillsCount: 0,
-    todayRowsCount: 0,
-    todayItemsQty: 0,
-    totalProducts: 0,
-    lowStockCount: 0,
-    pendingStockInCount: 0,
-  });
+  const [summary, setSummary] = useState(EMPTY_SUMMARY);
   const [loadingInit, setLoadingInit] = useState(false);
   const [initError, setInitError] = useState('');
 
   const inFlightMutationsRef = useRef(0);
-  // ข้ามการดึงข้อมูลซ้ำหลังล็อกอิน เมื่อ Server แนบข้อมูลหน้าหลักมากับผลล็อกอินแล้ว
   const skipNextInitFetchRef = useRef(false);
 
-  // Refs สำหรับจัดการปุ่มย้อนกลับ (Back Button) ของมือถือและเบราว์เซอร์ให้อยู่ในแอปเสมอ
   const userRef = useRef(user);
   const activeMenuRef = useRef(activeMenu);
   const sidebarOpenRef = useRef(sidebarOpen);
@@ -102,7 +113,6 @@ export default function App() {
     isCompactRef.current = isCompact;
   }, [isCompact]);
 
-  // ตรวจจับการปรับขนาดจอและการหมุนโทรศัพท์เป็นแนวนอน เพื่อพับเก็บ Sidebar อัตโนมัติ
   useEffect(() => {
     const handleViewportChange = () => {
       const nextCompact = checkIsCompactViewport();
@@ -117,7 +127,6 @@ export default function App() {
     };
 
     const handleOrientationChange = () => {
-      // เมื่อหมุนหน้าจอโทรศัพท์ (แนวตั้ง <-> แนวนอน) ให้พับเก็บเมนูอัตโนมัติไม่ให้บังพื้นที่ทำงาน
       setTimeout(() => {
         const nextCompact = checkIsCompactViewport();
         setIsCompact(nextCompact);
@@ -139,7 +148,6 @@ export default function App() {
     modalCloseHandlerRef.current = fn;
   }, []);
 
-  // ระบบแจ้งเตือน Toast มุมขวาล่าง
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, type = 'success') => {
@@ -152,14 +160,29 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const resetBranchDataState = useCallback(() => {
+    setProducts([]);
+    setPendingStockIn([]);
+    setRecentStockIn([]);
+    setTotalStockInCount(0);
+    setRecentStockOut([]);
+    setTotalStockOutCount(0);
+    setTodaySales([]);
+    setSummary(EMPTY_SUMMARY);
+    setInitError('');
+  }, []);
+
   useEffect(() => {
     setUnauthorizedHandler((msg) => {
       setUser(null);
+      setBranches([]);
+      setActiveBranch(null);
+      resetBranchDataState();
       setLoginNotice(msg || 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง');
     });
-  }, []);
+  }, [resetBranchDataState]);
 
-  // ตั้งค่า History Guard และดักจับปุ่มย้อนกลับ (popstate) ไม่ให้หลุดออกจากแอป
+  // History Guard ป้องกันกดปุ่มย้อนกลับบนมือถือแล้วหลุดออกจากแอป
   useEffect(() => {
     const currentUser = userRef.current;
     if (!currentUser) {
@@ -183,8 +206,6 @@ export default function App() {
 
     const handlePopState = (event) => {
       const curUser = userRef.current;
-
-      // กรณีอยู่หน้า Login: กันกดย้อนกลับหลุดออกจากเว็บ
       if (!curUser) {
         window.history.pushState({ sgLoginActive: true }, '', '#login');
         return;
@@ -192,7 +213,6 @@ export default function App() {
 
       const curMenu = activeMenuRef.current;
 
-      // 1. หากเปิดหน้าต่าง Modal อยู่ ให้ปิด Modal ก่อนโดยไม่เปลี่ยนหน้า
       if (typeof modalCloseHandlerRef.current === 'function') {
         const closeFn = modalCloseHandlerRef.current;
         modalCloseHandlerRef.current = null;
@@ -205,7 +225,6 @@ export default function App() {
         return;
       }
 
-      // 2. หากเปิดแถบเมนูแบบ Drawer (มือถือแนวตั้ง/แนวนอน) อยู่ ให้พับเก็บเมนู
       if (isCompactRef.current && sidebarOpenRef.current) {
         setSidebarOpen(false);
         window.history.pushState(
@@ -217,14 +236,11 @@ export default function App() {
       }
 
       const st = event.state;
-
-      // 3. หากมีประวัติเมนูในแอปก่อนหน้า ให้ย้อนกลับไปเมนูนั้น
       if (st && st.sgActive && st.menu && canAccessMenu(curUser.role, st.menu)) {
         setActiveMenu(st.menu);
         return;
       }
 
-      // 4. หากถอยมาถึงหน้าแรกสุดของแอปแล้ว (sgFloor หรือไม่มี state) ให้ตรึงไว้ในแอป ไม่ให้เด้งออกนอกเว็บ
       const fallbackMenu =
         st && st.menu && canAccessMenu(curUser.role, st.menu)
           ? st.menu
@@ -274,42 +290,102 @@ export default function App() {
     [user]
   );
 
-  const applyInitPayload = useCallback((res) => {
-    if (!res || !res.success) return;
-    setProducts(Array.isArray(res.products) ? res.products : []);
-    setPendingStockIn(
-      Array.isArray(res.pendingStockIn) ? res.pendingStockIn : []
-    );
-    setRecentStockIn(
-      Array.isArray(res.recentStockIn) ? res.recentStockIn : []
-    );
-    setTotalStockInCount(
-      Number(res.totalStockInCount) ||
-        (Array.isArray(res.recentStockIn) ? res.recentStockIn.length : 0)
-    );
-    setRecentStockOut(
-      Array.isArray(res.recentStockOut) ? res.recentStockOut : []
-    );
-    setTotalStockOutCount(
-      Number(res.totalStockOutCount) ||
-        (Array.isArray(res.recentStockOut) ? res.recentStockOut.length : 0)
-    );
-    setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
-    if (res.summary) {
-      setSummary(res.summary);
-    }
-  }, []);
+  const handleBranchesChanged = useCallback(
+    (nextAllowedBranches) => {
+      if (!Array.isArray(nextAllowedBranches)) return;
+      setBranches(nextAllowedBranches);
+      saveStoredBranches(nextAllowedBranches);
+
+      setActiveBranch((prev) => {
+        if (!prev) {
+          if (nextAllowedBranches.length === 1) {
+            saveStoredActiveBranch(nextAllowedBranches[0]);
+            return nextAllowedBranches[0];
+          }
+          return null;
+        }
+        const updatedMatch = nextAllowedBranches.find(
+          (b) => b.branch_id === prev.branch_id
+        );
+        if (updatedMatch) {
+          saveStoredActiveBranch(updatedMatch);
+          return updatedMatch;
+        }
+        const fallback = nextAllowedBranches[0] || null;
+        saveStoredActiveBranch(fallback);
+        return fallback;
+      });
+    },
+    []
+  );
+
+  // กรณีรีเฟรชหน้าแล้วไม่มีรายการสาขาใน sessionStorage ให้ดึงรายการสาขาที่ได้รับอนุญาตใหม่
+  useEffect(() => {
+    if (!user || branches.length > 0) return;
+    let cancelled = false;
+    setLoadingBranches(true);
+    api
+      .getMyBranches()
+      .then((res) => {
+        if (cancelled) return;
+        if (res && res.success && Array.isArray(res.branches)) {
+          handleBranchesChanged(res.branches);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingBranches(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, branches.length, handleBranchesChanged]);
+
+  const applyInitPayload = useCallback(
+    (res) => {
+      if (!res || !res.success) return;
+      setProducts(Array.isArray(res.products) ? res.products : []);
+      setPendingStockIn(
+        Array.isArray(res.pendingStockIn) ? res.pendingStockIn : []
+      );
+      setRecentStockIn(
+        Array.isArray(res.recentStockIn) ? res.recentStockIn : []
+      );
+      setTotalStockInCount(
+        Number(res.totalStockInCount) ||
+          (Array.isArray(res.recentStockIn) ? res.recentStockIn.length : 0)
+      );
+      setRecentStockOut(
+        Array.isArray(res.recentStockOut) ? res.recentStockOut : []
+      );
+      setTotalStockOutCount(
+        Number(res.totalStockOutCount) ||
+          (Array.isArray(res.recentStockOut) ? res.recentStockOut.length : 0)
+      );
+      setTodaySales(Array.isArray(res.todaySales) ? res.todaySales : []);
+      if (res.summary) {
+        setSummary(res.summary);
+      }
+      if (Array.isArray(res.branches) && res.branches.length > 0) {
+        handleBranchesChanged(res.branches);
+      }
+    },
+    [handleBranchesChanged]
+  );
 
   const fetchInitData = useCallback(
-    async (silent = false, forceSchemaCheck = false) => {
+    async (silent = false, forceSchemaCheck = false, targetBranchId) => {
+      const bid = targetBranchId || activeBranch?.branch_id;
+      if (!bid) return;
+
       if (!silent) setLoadingInit(true);
       setInitError('');
       try {
-        const res = await api.getInitData(forceSchemaCheck);
+        const res = await api.getInitData(forceSchemaCheck, bid);
         if (res && res.success) {
           applyInitPayload(res);
         } else {
-          setInitError(res?.message || 'ไม่สามารถดึงข้อมูลเริ่มต้นได้');
+          setInitError(res?.message || 'ไม่สามารถดึงข้อมูลสาขาได้');
         }
       } catch (err) {
         if (err?.code !== 'UNAUTHORIZED') {
@@ -322,14 +398,12 @@ export default function App() {
         setLoadingInit(false);
       }
     },
-    [applyInitPayload]
+    [activeBranch?.branch_id, applyInitPayload]
   );
 
   const syncAfterMutation = useCallback(
     async (piggybackedInitData) => {
-      if (inFlightMutationsRef.current > 0) {
-        return;
-      }
+      if (inFlightMutationsRef.current > 0) return;
       if (piggybackedInitData && piggybackedInitData.success) {
         applyInitPayload(piggybackedInitData);
       } else {
@@ -351,36 +425,55 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (user) {
+    if (user && activeBranch?.branch_id) {
       if (skipNextInitFetchRef.current) {
         skipNextInitFetchRef.current = false;
         return;
       }
-      fetchInitData(false, false);
+      fetchInitData(false, false, activeBranch.branch_id);
     }
-  }, [user, fetchInitData]);
+  }, [user, activeBranch?.branch_id, fetchInitData]);
 
-  const handleLoginSuccess = (loggedInUser, preloadedInitData) => {
+  const handleLoginSuccess = (
+    loggedInUser,
+    allowedBranches = [],
+    autoBranch = null,
+    preloadedInitData = null
+  ) => {
     const startMenu = getDefaultMenuForRole(loggedInUser.role);
     setLoginNotice('');
-    if (preloadedInitData && preloadedInitData.success) {
+    setBranches(allowedBranches);
+
+    if (autoBranch && preloadedInitData && preloadedInitData.success) {
       applyInitPayload(preloadedInitData);
       skipNextInitFetchRef.current = true;
+    } else {
+      resetBranchDataState();
     }
+
+    setActiveBranch(autoBranch);
     activeMenuRef.current = startMenu;
     setActiveMenu(startMenu);
     setUser(loggedInUser);
+  };
+
+  const handleSelectOrSwitchBranch = (nextBranch) => {
+    if (!nextBranch) return;
+    if (activeBranch?.branch_id === nextBranch.branch_id) return;
+
+    resetBranchDataState();
+    saveStoredActiveBranch(nextBranch);
+    setActiveBranch(nextBranch);
+    showToast(`เข้าทำงานที่ "${nextBranch.name}" (${nextBranch.branch_id})`);
   };
 
   const handleLogout = () => {
     clearStoredSession();
     modalCloseHandlerRef.current = null;
     setUser(null);
-    setProducts([]);
-    setPendingStockIn([]);
-    setRecentStockIn([]);
-    setRecentStockOut([]);
-    setTodaySales([]);
+    setBranches([]);
+    setActiveBranch(null);
+    resetBranchDataState();
     setLoginNotice('');
   };
 
@@ -389,6 +482,27 @@ export default function App() {
       <LoginPage
         onLoginSuccess={handleLoginSuccess}
         initialNotice={loginNotice}
+      />
+    );
+  }
+
+  if (loadingBranches && !activeBranch) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 text-slate-500 gap-3">
+        <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
+        <span className="text-sm font-medium">กำลังตรวจสอบสิทธิ์สาขา...</span>
+      </div>
+    );
+  }
+
+  // หากผู้ใช้มีหลายสาขาและยังไม่ได้เลือกสาขา ให้แสดงหน้าเลือกสาขาก่อนเข้าทำงาน
+  if (!activeBranch) {
+    return (
+      <BranchSelectPage
+        user={user}
+        branches={branches}
+        onSelectBranch={handleSelectOrSwitchBranch}
+        onLogout={handleLogout}
       />
     );
   }
@@ -422,9 +536,12 @@ export default function App() {
         <TopHeader
           title={currentMenuObj.label}
           user={user}
+          branches={branches}
+          activeBranch={activeBranch}
+          onSwitchBranch={handleSelectOrSwitchBranch}
           onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
           onLogout={handleLogout}
-          onRefresh={() => fetchInitData(false, true)}
+          onRefresh={() => fetchInitData(false, true, activeBranch.branch_id)}
           isRefreshing={loadingInit}
         />
 
@@ -459,7 +576,7 @@ export default function App() {
             <span>⚠️ {initError}</span>
             <button
               type="button"
-              onClick={() => fetchInitData(false, true)}
+              onClick={() => fetchInitData(false, true, activeBranch.branch_id)}
               className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition"
             >
               ลองเชื่อมต่อใหม่
@@ -467,7 +584,11 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        {/* key={activeBranch.branch_id} รีเซ็ตตะกร้าและข้อมูลหน้าย่อยทันทีเมื่อสลับสาขา */}
+        <main
+          key={activeBranch.branch_id}
+          className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto"
+        >
           {safeMenuId === 'home' && (
             <DashboardPage
               products={products}
@@ -486,6 +607,9 @@ export default function App() {
             <ProductsPage
               products={products}
               setProducts={setProducts}
+              isAdmin={userRole === 'admin'}
+              branches={branches}
+              activeBranch={activeBranch}
               beginMutation={beginMutation}
               endMutation={endMutation}
               registerModalClose={registerModalClose}
@@ -569,6 +693,15 @@ export default function App() {
               isAdmin={userRole === 'admin'}
               products={products}
               onRefreshInitData={syncAfterMutation}
+              registerModalClose={registerModalClose}
+              showToast={showToast}
+            />
+          )}
+
+          {safeMenuId === 'branch-management' && (
+            <BranchManagementPage
+              currentUser={user}
+              onBranchesChanged={handleBranchesChanged}
               registerModalClose={registerModalClose}
               showToast={showToast}
             />

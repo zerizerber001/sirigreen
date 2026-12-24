@@ -329,7 +329,7 @@ export default function VerifyStockPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {loading && pendingStockIn.length === 0 ? (
+              {loading ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-12 text-center text-slate-400">
                     กำลังโหลดรายการรอตรวจสอบ...
