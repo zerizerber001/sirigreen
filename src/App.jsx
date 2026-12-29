@@ -22,6 +22,7 @@ import ProductsPage from './pages/ProductsPage';
 import StockInPage from './pages/StockInPage';
 import VerifyStockPage from './pages/VerifyStockPage';
 import PosPage from './pages/PosPage';
+import StockCountSalePage from './pages/StockCountSalePage';
 import SalesBillsPage from './pages/SalesBillsPage';
 import StockBalancePage from './pages/StockBalancePage';
 import StockOutPage from './pages/StockOutPage';
@@ -653,6 +654,16 @@ export default function App() {
               products={products}
               loading={loadingInit}
               onRefresh={syncAfterMutation}
+              showToast={showToast}
+            />
+          )}
+
+          {safeMenuId === 'stock-count-sale' && (
+            <StockCountSalePage
+              products={products}
+              loading={loadingInit}
+              onRefresh={syncAfterMutation}
+              registerModalClose={registerModalClose}
               showToast={showToast}
             />
           )}
