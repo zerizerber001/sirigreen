@@ -1267,7 +1267,8 @@ function handleAddStockIn_(ss, branchId, payload, userContext) {
 
   const stockInSheet = getRequiredSheet_(SHEETS.STOCK_IN, ss);
   const now = new Date();
-  const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const todayStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const dateStr = resolveEntryDate_(payload.date, todayStr);
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
   const recordedBy = userContext.name || userContext.username;
 
@@ -1511,7 +1512,8 @@ function handleAddStockOut_(ss, branchId, payload, userContext) {
   }
 
   const now = new Date();
-  const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const todayStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const dateStr = resolveEntryDate_(payload.date, todayStr);
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
   const recordedBy = userContext.name || userContext.username;
 
@@ -1657,7 +1659,8 @@ function handleSaveSale_(ss, branchId, payload, userContext) {
   }
 
   const now = new Date();
-  const dateStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const todayStr = Utilities.formatDate(now, TIMEZONE, 'yyyy-MM-dd');
+  const dateStr = resolveEntryDate_(payload.date, todayStr);
   const timeStr = Utilities.formatDate(now, TIMEZONE, 'HH:mm:ss');
   const seller = userContext.name || userContext.username;
   const billId = generateNextBillId_(salesAll, branchId, dateStr);
@@ -2142,6 +2145,8 @@ function handleCancelSaleBill_(ss, branchId, payload, userContext) {
 
 function handleGetStockHistory_(ss, branchId, payload) {
   const historyType = String(payload.historyType || 'in').trim().toLowerCase();
+  const startDate = String(payload.startDate || '').trim();
+  const endDate = String(payload.endDate || '').trim();
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
   const pageSize = Math.min(
     100,
@@ -2173,6 +2178,9 @@ function handleGetStockHistory_(ss, branchId, payload) {
       productMap,
       i + 1
     );
+
+    if (startDate && (!item.date || item.date < startDate)) continue;
+    if (endDate && (!item.date || item.date > endDate)) continue;
 
     if (search) {
       const haystack = [
@@ -2707,6 +2715,26 @@ function getRequiredSheet_(name, ss) {
     );
   }
   return sheet;
+}
+
+function resolveEntryDate_(rawDate, fallbackDate) {
+  const str = String(rawDate || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const parts = str.split('-');
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    const d = parseInt(parts[2], 10);
+    const dt = new Date(y, m - 1, d);
+    if (
+      !isNaN(dt.getTime()) &&
+      dt.getFullYear() === y &&
+      dt.getMonth() === m - 1 &&
+      dt.getDate() === d
+    ) {
+      return str;
+    }
+  }
+  return fallbackDate;
 }
 
 function formatSheetDate_(val) {

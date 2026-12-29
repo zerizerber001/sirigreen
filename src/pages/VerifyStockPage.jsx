@@ -10,9 +10,17 @@ import {
   X,
   History,
   ArrowRight,
+  Calendar,
 } from 'lucide-react';
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
+
+function formatLocalDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export default function VerifyStockPage({
   pendingStockIn,
@@ -26,7 +34,10 @@ export default function VerifyStockPage({
   onRefresh,
   showToast,
 }) {
+  const todayStr = formatLocalDate(new Date());
   const [searchTerm, setSearchTerm] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [processingId, setProcessingId] = useState(null);
   const [pendingPage, setPendingPage] = useState(1);
   const [pendingPageSize, setPendingPageSize] = useState(10);
@@ -57,32 +68,38 @@ export default function VerifyStockPage({
 
   const filteredPending = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return pendingStockIn;
-    return pendingStockIn.filter(
-      (r) =>
+    return pendingStockIn.filter((r) => {
+      if (startDate && (!r.date || r.date < startDate)) return false;
+      if (endDate && (!r.date || r.date > endDate)) return false;
+      if (!q) return true;
+      return (
         (r.product_name || '').toLowerCase().includes(q) ||
         (r.product_id || '').toLowerCase().includes(q) ||
         (r.recorded_by || '').toLowerCase().includes(q) ||
         (r.note || '').toLowerCase().includes(q)
-    );
-  }, [pendingStockIn, searchTerm]);
+      );
+    });
+  }, [pendingStockIn, searchTerm, startDate, endDate]);
 
   const verifiedHistory = useMemo(() => {
     const list = recentStockIn.filter((r) => r.status === 'verified');
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (r) =>
+    return list.filter((r) => {
+      if (startDate && (!r.date || r.date < startDate)) return false;
+      if (endDate && (!r.date || r.date > endDate)) return false;
+      if (!q) return true;
+      return (
         (r.product_name || '').toLowerCase().includes(q) ||
         (r.product_id || '').toLowerCase().includes(q) ||
         (r.verified_by || '').toLowerCase().includes(q)
-    );
-  }, [recentStockIn, searchTerm]);
+      );
+    });
+  }, [recentStockIn, searchTerm, startDate, endDate]);
 
   useEffect(() => {
     setPendingPage(1);
     setHistoryPage(1);
-  }, [searchTerm]);
+  }, [searchTerm, startDate, endDate]);
 
   const pendingTotalPages = Math.max(
     1,
@@ -254,48 +271,114 @@ export default function VerifyStockPage({
 
   return (
     <div className="space-y-6">
-      {/* แถบสรุปและค้นหา */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div
-            className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-              pendingStockIn.length > 0
-                ? 'bg-amber-100 text-amber-700'
-                : 'bg-emerald-100 text-emerald-700'
-            }`}
-          >
-            <ClipboardCheck className="w-6 h-6" />
+      {/* แถบสรุป ค้นหา และกรองวันที่ */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                pendingStockIn.length > 0
+                  ? 'bg-amber-100 text-amber-700'
+                  : 'bg-emerald-100 text-emerald-700'
+              }`}
+            >
+              <ClipboardCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="font-bold text-slate-800 text-base">
+                รายการรับสต็อครอผู้ขายตรวจสอบ
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500">
+                {pendingStockIn.length > 0 ? (
+                  <>
+                    ค้างตรวจสอบ{' '}
+                    <span className="font-bold text-amber-700">
+                      {pendingStockIn.length} รายการ
+                    </span>{' '}
+                    (รวม {totalPendingUnits.toLocaleString('th-TH')} ชิ้น) •
+                    ยอดจะบวกเข้าสต็อกพร้อมขายเมื่อกดยืนยันแล้วเท่านั้น
+                  </>
+                ) : (
+                  'ตรวจสอบครบทุกรายการแล้ว ไม่มีสต็อคค้างรอยืนยัน'
+                )}
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="font-bold text-slate-800 text-base">
-              รายการรับสต็อครอผู้ขายตรวจสอบ
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500">
-              {pendingStockIn.length > 0 ? (
-                <>
-                  ค้างตรวจสอบ{' '}
-                  <span className="font-bold text-amber-700">
-                    {pendingStockIn.length} รายการ
-                  </span>{' '}
-                  (รวม {totalPendingUnits.toLocaleString('th-TH')} ชิ้น) •
-                  ยอดจะบวกเข้าสต็อกพร้อมขายเมื่อกดยืนยันแล้วเท่านั้น
-                </>
-              ) : (
-                'ตรวจสอบครบทุกรายการแล้ว ไม่มีสต็อคค้างรอยืนยัน'
-              )}
-            </p>
+
+          <div className="relative w-full md:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="ค้นหาชื่อสินค้า รหัส หรือผู้บันทึก..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
           </div>
         </div>
 
-        <div className="relative w-full md:w-72">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="ค้นหาชื่อสินค้า รหัส หรือผู้บันทึก..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
+        {/* ตัวกรองวันที่สำหรับทั้งตารางรอตรวจสอบและตารางประวัติ */}
+        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 flex-1">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                ตั้งแต่วันที่
+              </label>
+              <div className="relative">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                ถึงวันที่
+              </label>
+              <div className="relative">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setStartDate(todayStr);
+                setEndDate(todayStr);
+              }}
+              className={`px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                startDate === todayStr && endDate === todayStr
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              วันนี้
+            </button>
+            {(startDate || endDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStartDate('');
+                  setEndDate('');
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-50 text-xs font-medium transition"
+              >
+                ล้างวันที่
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

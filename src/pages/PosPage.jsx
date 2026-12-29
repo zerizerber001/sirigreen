@@ -10,8 +10,16 @@ import {
   PackageOpen,
   Tag,
   X,
+  Calendar,
 } from 'lucide-react';
 import { api } from '../services/api';
+
+function formatLocalDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export default function PosPage({
   products,
@@ -19,12 +27,14 @@ export default function PosPage({
   onRefresh,
   showToast,
 }) {
+  const todayStr = formatLocalDate(new Date());
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   // cart เก็บเป็น { [product_id]: qty }
   const [cart, setCart] = useState({});
   // discounts เก็บส่วนลดเป็นบาทต่อรายการ { [product_id]: string | number }
   const [discounts, setDiscounts] = useState({});
+  const [saleDate, setSaleDate] = useState(todayStr);
   const [submitting, setSubmitting] = useState(false);
 
   // เฉพาะสินค้าที่เปิดขาย (active)
@@ -225,7 +235,7 @@ export default function PosPage({
         discount: item.discount,
       }));
 
-      const res = await api.saveSale(payloadItems);
+      const res = await api.saveSale(payloadItems, saleDate || todayStr);
       if (res && res.success) {
         showToast(res.message || 'บันทึกการขายและตัดสต็อกเรียบร้อยแล้ว');
         clearCart();
@@ -540,6 +550,38 @@ export default function PosPage({
 
           {/* สรุปยอดรวมและปุ่มยืนยันบันทึกตัดสต็อก */}
           <div className="p-5 bg-slate-50 border-t border-slate-200/80 space-y-4">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-slate-600">
+                  วันที่ขาย
+                </label>
+                {saleDate !== todayStr && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => setSaleDate(todayStr)}
+                    className="text-[11px] font-semibold text-amber-700 hover:underline"
+                  >
+                    กลับเป็นวันนี้
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  disabled={submitting}
+                  value={saleDate}
+                  onChange={(e) => setSaleDate(e.target.value || todayStr)}
+                  className={`w-full pl-9 pr-3 py-2 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
+                    saleDate !== todayStr
+                      ? 'border-amber-400 bg-amber-50/40 text-amber-900 focus:ring-amber-400'
+                      : 'border-slate-300 focus:ring-emerald-500'
+                  }`}
+                />
+              </div>
+            </div>
+
             <div className="space-y-1.5 text-sm">
               <div className="flex items-center justify-between text-slate-600">
                 <span>จำนวนรายการ</span>

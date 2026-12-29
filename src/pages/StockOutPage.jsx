@@ -9,9 +9,17 @@ import {
   Trash2,
   PackageOpen,
   CheckCircle2,
+  Calendar,
 } from 'lucide-react';
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
+
+function formatLocalDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 const STOCK_OUT_REASONS = [
   'สินค้าเสีย / เน่าเสีย',
@@ -30,15 +38,20 @@ export default function StockOutPage({
   onRefresh,
   showToast,
 }) {
+  const todayStr = formatLocalDate(new Date());
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   // cart เก็บเป็น { [product_id]: number | '' }
   const [cart, setCart] = useState({});
+  const [entryDate, setEntryDate] = useState(todayStr);
   const [reason, setReason] = useState(STOCK_OUT_REASONS[0]);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Server-side Pagination สำหรับตารางประวัติการตัดสต็อก
+  // Server-side Pagination และตัวกรองวันที่สำหรับตารางประวัติการตัดสต็อก
+  const [histStartDate, setHistStartDate] = useState('');
+  const [histEndDate, setHistEndDate] = useState('');
+  const [histPreset, setHistPreset] = useState('ALL');
   const [histPage, setHistPage] = useState(1);
   const [histPageSize, setHistPageSize] = useState(10);
   const [histItems, setHistItems] = useState(recentStockOut || []);
@@ -48,23 +61,36 @@ export default function StockOutPage({
   const [histTotalPages, setHistTotalPages] = useState(1);
   const [histLoading, setHistLoading] = useState(false);
 
+  const hasDateFilter = Boolean(histStartDate || histEndDate);
+
   useEffect(() => {
-    if (histPage === 1 && histPageSize === 10) {
+    if (!hasDateFilter && histPage === 1 && histPageSize === 10) {
       setHistItems(recentStockOut || []);
       const total = totalStockOutCount || (recentStockOut?.length ?? 0);
       setHistTotalItems(total);
       setHistTotalPages(Math.max(1, Math.ceil(total / 10)));
     }
-  }, [recentStockOut, totalStockOutCount, histPage, histPageSize]);
+  }, [recentStockOut, totalStockOutCount, histPage, histPageSize, hasDateFilter]);
 
   const loadHistoryPage = useCallback(
-    async (targetPage, targetSize = histPageSize) => {
+    async (
+      targetPage,
+      targetSize = histPageSize,
+      start = histStartDate,
+      end = histEndDate
+    ) => {
+      if (start && end && start > end) {
+        showToast('วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด', 'error');
+        return;
+      }
       setHistLoading(true);
       try {
         const res = await api.getStockHistory({
           historyType: 'out',
           page: targetPage,
           pageSize: targetSize,
+          startDate: start,
+          endDate: end,
         });
         if (res && res.success) {
           setHistItems(Array.isArray(res.items) ? res.items : []);
@@ -80,8 +106,40 @@ export default function StockOutPage({
         setHistLoading(false);
       }
     },
-    [histPageSize, showToast]
+    [histPageSize, histStartDate, histEndDate, showToast]
   );
+
+  const applyHistPreset = (preset) => {
+    const now = new Date();
+    let start = '';
+    let end = '';
+
+    if (preset === 'TODAY') {
+      start = formatLocalDate(now);
+      end = start;
+    } else if (preset === '7DAYS') {
+      end = formatLocalDate(now);
+      const d = new Date(now);
+      d.setDate(d.getDate() - 6);
+      start = formatLocalDate(d);
+    } else if (preset === 'MONTH') {
+      end = formatLocalDate(now);
+      start = formatLocalDate(new Date(now.getFullYear(), now.getMonth(), 1));
+    }
+
+    setHistPreset(preset);
+    setHistStartDate(start);
+    setHistEndDate(end);
+    setHistPage(1);
+    loadHistoryPage(1, histPageSize, start, end);
+  };
+
+  const handleHistFilterSubmit = (e) => {
+    e.preventDefault();
+    setHistPreset(histStartDate || histEndDate ? 'CUSTOM' : 'ALL');
+    setHistPage(1);
+    loadHistoryPage(1, histPageSize, histStartDate, histEndDate);
+  };
 
   const categories = useMemo(() => {
     const set = new Set();
@@ -239,6 +297,7 @@ export default function StockOutPage({
     try {
       const res = await api.addStockOut({
         items: payloadItems,
+        date: entryDate || todayStr,
         reason,
         note: trimmedNote,
       });
@@ -249,8 +308,8 @@ export default function StockOutPage({
         setNote('');
         setHistPage(1);
         await onRefresh(res.initData);
-        if (histPageSize !== 10) {
-          await loadHistoryPage(1, histPageSize);
+        if (hasDateFilter || histPageSize !== 10) {
+          await loadHistoryPage(1, histPageSize, histStartDate, histEndDate);
         }
       } else {
         showToast(res?.message || 'ไม่สามารถตัดสต็อกได้', 'error');
@@ -503,8 +562,40 @@ export default function StockOutPage({
               )}
             </div>
 
-            {/* สาเหตุ หมายเหตุ และปุ่มยืนยันตัดสต็อกรวดเดียว */}
+            {/* วันที่ตัดสต็อก สาเหตุ หมายเหตุ และปุ่มยืนยันตัดสต็อกรวดเดียว */}
             <div className="p-5 bg-slate-50 border-t border-slate-200/80 space-y-3.5">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-slate-700">
+                    วันที่ตัดสต็อก
+                  </label>
+                  {entryDate !== todayStr && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setEntryDate(todayStr)}
+                      className="text-[11px] font-semibold text-amber-700 hover:underline"
+                    >
+                      กลับเป็นวันนี้
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="date"
+                    disabled={submitting}
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value || todayStr)}
+                    className={`w-full pl-9 pr-3 py-2 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
+                      entryDate !== todayStr
+                        ? 'border-amber-400 bg-amber-50/40 text-amber-900 focus:ring-amber-400'
+                        : 'border-slate-300 focus:ring-rose-500'
+                    }`}
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   สาเหตุการตัดสต็อก <span className="text-red-500">*</span>
@@ -567,18 +658,104 @@ export default function StockOutPage({
         </div>
       </div>
 
-      {/* ส่วนล่าง: ตารางประวัติการตัดสต็อก (โหลดทีละหน้าจาก Server) */}
+      {/* ส่วนล่าง: ตารางประวัติการตัดสต็อก (โหลดทีละหน้าจาก Server พร้อมตัวกรองวันที่) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <History className="w-5 h-5 text-rose-600" />
-            <h2 className="font-semibold text-slate-800">
-              ประวัติการตัดสต็อก
-            </h2>
+        <div className="px-5 py-4 border-b border-slate-100 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="w-5 h-5 text-rose-600" />
+              <h2 className="font-semibold text-slate-800">
+                ประวัติการตัดสต็อก
+              </h2>
+            </div>
+            <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
+              ทั้งหมด {histTotalItems.toLocaleString('th-TH')} รายการ
+            </span>
           </div>
-          <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
-            ทั้งหมด {histTotalItems.toLocaleString('th-TH')} รายการ
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: 'ALL', label: 'ทั้งหมด' },
+              { id: 'TODAY', label: 'วันนี้' },
+              { id: '7DAYS', label: '7 วันล่าสุด' },
+              { id: 'MONTH', label: 'เดือนนี้' },
+            ].map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => applyHistPreset(btn.id)}
+                className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
+                  histPreset === btn.id
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+
+          <form
+            onSubmit={handleHistFilterSubmit}
+            className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+          >
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                ตั้งแต่วันที่
+              </label>
+              <div className="relative">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={histStartDate}
+                  onChange={(e) => {
+                    setHistStartDate(e.target.value);
+                    setHistPreset('CUSTOM');
+                  }}
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                ถึงวันที่
+              </label>
+              <div className="relative">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={histEndDate}
+                  onChange={(e) => {
+                    setHistEndDate(e.target.value);
+                    setHistPreset('CUSTOM');
+                  }}
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-4 flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={histLoading}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-60"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>กรอง</span>
+              </button>
+              {hasDateFilter && (
+                <button
+                  type="button"
+                  disabled={histLoading}
+                  onClick={() => applyHistPreset('ALL')}
+                  className="py-1.5 px-3 rounded-xl border border-slate-300 text-slate-600 hover:bg-slate-50 text-xs sm:text-sm font-medium transition"
+                >
+                  ล้าง
+                </button>
+              )}
+            </div>
+          </form>
         </div>
 
         <div className="overflow-x-auto">
@@ -657,12 +834,12 @@ export default function StockOutPage({
           pageSizeOptions={[10, 15, 30, 50]}
           onPageChange={(nextP) => {
             setHistPage(nextP);
-            loadHistoryPage(nextP, histPageSize);
+            loadHistoryPage(nextP, histPageSize, histStartDate, histEndDate);
           }}
           onPageSizeChange={(nextSize) => {
             setHistPageSize(nextSize);
             setHistPage(1);
-            loadHistoryPage(1, nextSize);
+            loadHistoryPage(1, nextSize, histStartDate, histEndDate);
           }}
           loading={histLoading}
         />

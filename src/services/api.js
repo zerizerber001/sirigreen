@@ -144,7 +144,8 @@ export const api = {
   deleteStockIn: (record_id) => callApi('delete_stock_in', { record_id }),
   addStockOut: (data) => callApi('add_stock_out', data),
   getStockHistory: (params) => callApi('get_stock_history', params),
-  saveSale: (items) => callApi('save_sale', { items }),
+  saveSale: (items, date) =>
+    callApi('save_sale', { items, ...(date ? { date } : {}) }),
   getSalesBills: (params) => callApi('get_sales_bills', params),
   getBillDetail: (bill_id) => callApi('get_bill_detail', { bill_id }),
   updateSaleBill: (bill_id, items) =>
