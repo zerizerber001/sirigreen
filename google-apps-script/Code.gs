@@ -2264,11 +2264,469 @@ function formatBranchStockHistoryRow_(
   };
 }
 
+function isWasteStockOutReason_(reason, note) {
+  const r = String(reason || '').trim();
+  if (!r) return false;
+  if (/เบิกใช้งาน|ตัวอย่าง|ปรับปรุงยอด/.test(r)) return false;
+  if (/เสีย|เน่า|ชำรุด|หมดอายุ|บูด|รา|ทิ้ง/.test(r)) return true;
+  if (r === 'อื่นๆ' && /เสีย|เน่า|ชำรุด|หมดอายุ|บูด|รา|ทิ้ง/.test(String(note || ''))) {
+    return true;
+  }
+  return false;
+}
+
+function enumerateDateStrings_(startDate, endDate, maxDays) {
+  const sMatch = String(startDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const eMatch = String(endDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!sMatch || !eMatch) return { daysInRange: 1, dates: [] };
+
+  const startDt = new Date(
+    parseInt(sMatch[1], 10),
+    parseInt(sMatch[2], 10) - 1,
+    parseInt(sMatch[3], 10)
+  );
+  const endDt = new Date(
+    parseInt(eMatch[1], 10),
+    parseInt(eMatch[2], 10) - 1,
+    parseInt(eMatch[3], 10)
+  );
+  if (isNaN(startDt.getTime()) || isNaN(endDt.getTime()) || startDt > endDt) {
+    return { daysInRange: 1, dates: [] };
+  }
+
+  const daysInRange = Math.max(
+    1,
+    Math.round((endDt.getTime() - startDt.getTime()) / 86400000) + 1
+  );
+  if (daysInRange > (maxDays || 62)) {
+    return { daysInRange: daysInRange, dates: [] };
+  }
+
+  const dates = [];
+  const cur = new Date(startDt.getTime());
+  while (cur <= endDt) {
+    const y = cur.getFullYear();
+    const m = ('0' + (cur.getMonth() + 1)).slice(-2);
+    const d = ('0' + cur.getDate()).slice(-2);
+    dates.push(y + '-' + m + '-' + d);
+    cur.setDate(cur.getDate() + 1);
+  }
+  return { daysInRange: daysInRange, dates: dates };
+}
+
+function buildSalesReportAnalytics_(
+  startDate,
+  endDate,
+  productMap,
+  salesRecords,
+  stockOutRecords
+) {
+  const rangeInfo = enumerateDateStrings_(startDate, endDate, 62);
+  const daysInRange = rangeInfo.daysInRange;
+
+  const prodAgg = {};
+  const catAgg = {};
+  const dailyAgg = {};
+  const hourlyAgg = {};
+  const reasonAgg = {};
+
+  rangeInfo.dates.forEach((d) => {
+    dailyAgg[d] = {
+      date: d,
+      revenue: 0,
+      gross: 0,
+      discount: 0,
+      qty: 0,
+      billSet: {},
+      wasteQty: 0,
+      wasteValue: 0,
+      allOutQty: 0,
+      allOutValue: 0,
+    };
+  });
+
+  const ensureProd = (pid, fallbackName, fallbackCat, fallbackPrice) => {
+    if (!prodAgg[pid]) {
+      const p = productMap[pid];
+      prodAgg[pid] = {
+        product_id: pid,
+        product_name: p ? p.name : fallbackName || pid,
+        category: p ? p.category : fallbackCat || 'ทั่วไป',
+        unit_price: p ? Number(p.price) || 0 : Number(fallbackPrice) || 0,
+        status: p ? p.status : 'active',
+        soldQty: 0,
+        grossSales: 0,
+        discount: 0,
+        revenue: 0,
+        billSet: {},
+        wasteQty: 0,
+        wasteIncidents: 0,
+        wasteValue: 0,
+        wasteReasonMap: {},
+        lastWasteDate: '',
+        allOutQty: 0,
+        allOutIncidents: 0,
+        allOutValue: 0,
+        allOutReasonMap: {},
+        lastOutDate: '',
+      };
+    } else if (!prodAgg[pid].unit_price && fallbackPrice) {
+      prodAgg[pid].unit_price = Number(fallbackPrice) || 0;
+    }
+    return prodAgg[pid];
+  };
+
+  const ensureCat = (catName) => {
+    const key = catName || 'ทั่วไป';
+    if (!catAgg[key]) {
+      catAgg[key] = {
+        category: key,
+        soldQty: 0,
+        revenue: 0,
+        discount: 0,
+        wasteQty: 0,
+        wasteValue: 0,
+        allOutQty: 0,
+        allOutValue: 0,
+      };
+    }
+    return catAgg[key];
+  };
+
+  const ensureDay = (d) => {
+    if (!dailyAgg[d]) {
+      dailyAgg[d] = {
+        date: d,
+        revenue: 0,
+        gross: 0,
+        discount: 0,
+        qty: 0,
+        billSet: {},
+        wasteQty: 0,
+        wasteValue: 0,
+        allOutQty: 0,
+        allOutValue: 0,
+      };
+    }
+    return dailyAgg[d];
+  };
+
+  let totalRevenue = 0;
+  let totalGross = 0;
+  let totalDiscount = 0;
+  let totalQty = 0;
+  const completedBills = {};
+  const cancelledBills = {};
+  const activeSaleDateSet = {};
+
+  for (let i = 0; i < salesRecords.length; i++) {
+    const s = salesRecords[i];
+    if (s.status === 'cancelled') {
+      if (s.bill_id) cancelledBills[s.bill_id] = true;
+      continue;
+    }
+
+    const qty = Number(s.qty) || 0;
+    const gross = Number(s.gross_price) || qty * (Number(s.unit_price) || 0);
+    const disc = Number(s.discount) || 0;
+    const rev = Number(s.total_price) || 0;
+
+    totalRevenue += rev;
+    totalGross += gross;
+    totalDiscount += disc;
+    totalQty += qty;
+    if (s.bill_id) completedBills[s.bill_id] = true;
+    if (s.date) activeSaleDateSet[s.date] = true;
+
+    const pStat = ensureProd(
+      s.product_id,
+      s.product_name,
+      s.category,
+      s.unit_price
+    );
+    pStat.soldQty += qty;
+    pStat.grossSales += gross;
+    pStat.discount += disc;
+    pStat.revenue += rev;
+    if (s.bill_id) pStat.billSet[s.bill_id] = true;
+
+    const cStat = ensureCat(pStat.category);
+    cStat.soldQty += qty;
+    cStat.revenue += rev;
+    cStat.discount += disc;
+
+    if (s.date) {
+      const dStat = ensureDay(s.date);
+      dStat.revenue += rev;
+      dStat.gross += gross;
+      dStat.discount += disc;
+      dStat.qty += qty;
+      if (s.bill_id) dStat.billSet[s.bill_id] = true;
+    }
+
+    const hourMatch = String(s.time || '').match(/^(\d{1,2}):/);
+    if (hourMatch) {
+      const hh = ('0' + parseInt(hourMatch[1], 10)).slice(-2) + ':00';
+      if (!hourlyAgg[hh]) {
+        hourlyAgg[hh] = { hour: hh, revenue: 0, qty: 0, billSet: {} };
+      }
+      hourlyAgg[hh].revenue += rev;
+      hourlyAgg[hh].qty += qty;
+      if (s.bill_id) hourlyAgg[hh].billSet[s.bill_id] = true;
+    }
+  }
+
+  let totalWasteQty = 0;
+  let totalWasteValue = 0;
+  let totalWasteIncidents = 0;
+  let totalStockOutQty = 0;
+  let totalStockOutValue = 0;
+  let totalStockOutIncidents = 0;
+
+  for (let i = 0; i < stockOutRecords.length; i++) {
+    const o = stockOutRecords[i];
+    const qty = Number(o.qty) || 0;
+    if (qty <= 0) continue;
+
+    const pStat = ensureProd(o.product_id, o.product_name, o.category, 0);
+    const unitPrice = Number(pStat.unit_price) || 0;
+    const estVal = Math.round(qty * unitPrice * 100) / 100;
+    const reasonLabel = String(o.reason || 'ไม่ระบุสาเหตุ').trim() || 'ไม่ระบุสาเหตุ';
+    const isWaste = isWasteStockOutReason_(reasonLabel, o.note);
+
+    totalStockOutQty += qty;
+    totalStockOutValue += estVal;
+    totalStockOutIncidents += 1;
+
+    pStat.allOutQty += qty;
+    pStat.allOutIncidents += 1;
+    pStat.allOutValue += estVal;
+    if (!pStat.allOutReasonMap[reasonLabel]) {
+      pStat.allOutReasonMap[reasonLabel] = { reason: reasonLabel, qty: 0, count: 0 };
+    }
+    pStat.allOutReasonMap[reasonLabel].qty += qty;
+    pStat.allOutReasonMap[reasonLabel].count += 1;
+    if (o.date && (!pStat.lastOutDate || o.date > pStat.lastOutDate)) {
+      pStat.lastOutDate = o.date;
+    }
+
+    const cStat = ensureCat(pStat.category);
+    cStat.allOutQty += qty;
+    cStat.allOutValue += estVal;
+
+    if (o.date) {
+      const dStat = ensureDay(o.date);
+      dStat.allOutQty += qty;
+      dStat.allOutValue += estVal;
+      if (isWaste) {
+        dStat.wasteQty += qty;
+        dStat.wasteValue += estVal;
+      }
+    }
+
+    if (!reasonAgg[reasonLabel]) {
+      reasonAgg[reasonLabel] = {
+        reason: reasonLabel,
+        isWaste: isWaste,
+        qty: 0,
+        incidents: 0,
+        value: 0,
+      };
+    }
+    reasonAgg[reasonLabel].qty += qty;
+    reasonAgg[reasonLabel].incidents += 1;
+    reasonAgg[reasonLabel].value += estVal;
+
+    if (isWaste) {
+      totalWasteQty += qty;
+      totalWasteValue += estVal;
+      totalWasteIncidents += 1;
+
+      pStat.wasteQty += qty;
+      pStat.wasteIncidents += 1;
+      pStat.wasteValue += estVal;
+      if (!pStat.wasteReasonMap[reasonLabel]) {
+        pStat.wasteReasonMap[reasonLabel] = { reason: reasonLabel, qty: 0, count: 0 };
+      }
+      pStat.wasteReasonMap[reasonLabel].qty += qty;
+      pStat.wasteReasonMap[reasonLabel].count += 1;
+      if (o.date && (!pStat.lastWasteDate || o.date > pStat.lastWasteDate)) {
+        pStat.lastWasteDate = o.date;
+      }
+
+      cStat.wasteQty += qty;
+      cStat.wasteValue += estVal;
+    }
+  }
+
+  let uniqueProductsSold = 0;
+  let uniqueProductsWasted = 0;
+  const productStats = Object.keys(prodAgg).map((pid) => {
+    const p = prodAgg[pid];
+    if (p.soldQty > 0) uniqueProductsSold += 1;
+    if (p.wasteQty > 0) uniqueProductsWasted += 1;
+
+    const wasteReasons = Object.keys(p.wasteReasonMap)
+      .map((k) => p.wasteReasonMap[k])
+      .sort((a, b) => b.qty - a.qty);
+    const allOutReasons = Object.keys(p.allOutReasonMap)
+      .map((k) => p.allOutReasonMap[k])
+      .sort((a, b) => b.qty - a.qty);
+
+    return {
+      product_id: p.product_id,
+      product_name: p.product_name,
+      category: p.category,
+      unit_price: p.unit_price,
+      status: p.status,
+      soldQty: p.soldQty,
+      grossSales: Math.round(p.grossSales * 100) / 100,
+      discount: Math.round(p.discount * 100) / 100,
+      revenue: Math.round(p.revenue * 100) / 100,
+      billCount: Object.keys(p.billSet).length,
+      wasteQty: p.wasteQty,
+      wasteIncidents: p.wasteIncidents,
+      wasteValue: Math.round(p.wasteValue * 100) / 100,
+      wasteReasons: wasteReasons,
+      lastWasteDate: p.lastWasteDate,
+      allOutQty: p.allOutQty,
+      allOutIncidents: p.allOutIncidents,
+      allOutValue: Math.round(p.allOutValue * 100) / 100,
+      allOutReasons: allOutReasons,
+      lastOutDate: p.lastOutDate,
+      wasteRate:
+        p.soldQty + p.wasteQty > 0
+          ? Math.round((p.wasteQty / (p.soldQty + p.wasteQty)) * 1000) / 10
+          : 0,
+      allOutRate:
+        p.soldQty + p.allOutQty > 0
+          ? Math.round((p.allOutQty / (p.soldQty + p.allOutQty)) * 1000) / 10
+          : 0,
+      qtyShare:
+        totalQty > 0 ? Math.round((p.soldQty / totalQty) * 1000) / 10 : 0,
+      revenueShare:
+        totalRevenue > 0
+          ? Math.round((p.revenue / totalRevenue) * 1000) / 10
+          : 0,
+    };
+  });
+
+  const categoryStats = Object.keys(catAgg)
+    .map((k) => {
+      const c = catAgg[k];
+      return {
+        category: c.category,
+        soldQty: c.soldQty,
+        revenue: Math.round(c.revenue * 100) / 100,
+        discount: Math.round(c.discount * 100) / 100,
+        wasteQty: c.wasteQty,
+        wasteValue: Math.round(c.wasteValue * 100) / 100,
+        allOutQty: c.allOutQty,
+        allOutValue: Math.round(c.allOutValue * 100) / 100,
+        revenueShare:
+          totalRevenue > 0
+            ? Math.round((c.revenue / totalRevenue) * 1000) / 10
+            : 0,
+        qtyShare:
+          totalQty > 0 ? Math.round((c.soldQty / totalQty) * 1000) / 10 : 0,
+      };
+    })
+    .sort((a, b) => b.revenue - a.revenue || b.soldQty - a.soldQty);
+
+  const dailyTrend = Object.keys(dailyAgg)
+    .sort()
+    .map((d) => {
+      const row = dailyAgg[d];
+      return {
+        date: row.date,
+        revenue: Math.round(row.revenue * 100) / 100,
+        gross: Math.round(row.gross * 100) / 100,
+        discount: Math.round(row.discount * 100) / 100,
+        qty: row.qty,
+        bills: Object.keys(row.billSet).length,
+        wasteQty: row.wasteQty,
+        wasteValue: Math.round(row.wasteValue * 100) / 100,
+        allOutQty: row.allOutQty,
+        allOutValue: Math.round(row.allOutValue * 100) / 100,
+      };
+    });
+
+  const hourlyBreakdown = Object.keys(hourlyAgg)
+    .sort()
+    .map((hh) => ({
+      hour: hh,
+      revenue: Math.round(hourlyAgg[hh].revenue * 100) / 100,
+      qty: hourlyAgg[hh].qty,
+      bills: Object.keys(hourlyAgg[hh].billSet).length,
+    }));
+
+  const reasonBreakdown = Object.keys(reasonAgg)
+    .map((k) => ({
+      reason: reasonAgg[k].reason,
+      isWaste: reasonAgg[k].isWaste,
+      qty: reasonAgg[k].qty,
+      incidents: reasonAgg[k].incidents,
+      value: Math.round(reasonAgg[k].value * 100) / 100,
+    }))
+    .sort((a, b) => b.qty - a.qty);
+
+  const totalBillsCount = Object.keys(completedBills).length;
+
+  return {
+    overview: {
+      totalRevenue: Math.round(totalRevenue * 100) / 100,
+      totalGross: Math.round(totalGross * 100) / 100,
+      totalDiscount: Math.round(totalDiscount * 100) / 100,
+      totalQty: totalQty,
+      totalBills: totalBillsCount,
+      cancelledBills: Object.keys(cancelledBills).length,
+      avgBillValue:
+        totalBillsCount > 0
+          ? Math.round((totalRevenue / totalBillsCount) * 100) / 100
+          : 0,
+      avgItemsPerBill:
+        totalBillsCount > 0
+          ? Math.round((totalQty / totalBillsCount) * 10) / 10
+          : 0,
+      daysInRange: daysInRange,
+      activeSaleDays: Object.keys(activeSaleDateSet).length,
+      avgDailyRevenue:
+        daysInRange > 0
+          ? Math.round((totalRevenue / daysInRange) * 100) / 100
+          : 0,
+      uniqueProductsSold: uniqueProductsSold,
+      totalWasteQty: totalWasteQty,
+      totalWasteValue: Math.round(totalWasteValue * 100) / 100,
+      totalWasteIncidents: totalWasteIncidents,
+      uniqueProductsWasted: uniqueProductsWasted,
+      totalStockOutQty: totalStockOutQty,
+      totalStockOutValue: Math.round(totalStockOutValue * 100) / 100,
+      totalStockOutIncidents: totalStockOutIncidents,
+      wasteQtyRate:
+        totalQty + totalWasteQty > 0
+          ? Math.round((totalWasteQty / (totalQty + totalWasteQty)) * 1000) / 10
+          : 0,
+      wasteToRevenueRate:
+        totalRevenue + totalWasteValue > 0
+          ? Math.round(
+              (totalWasteValue / (totalRevenue + totalWasteValue)) * 1000
+            ) / 10
+          : 0,
+    },
+    productStats: productStats,
+    categoryStats: categoryStats,
+    dailyTrend: dailyTrend,
+    hourlyBreakdown: hourlyBreakdown,
+    reasonBreakdown: reasonBreakdown,
+  };
+}
+
 function handleGetSalesReport_(ss, branchId, payload) {
   const todayStr = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
   const startDate = String(payload.startDate || todayStr).trim();
   const endDate = String(payload.endDate || todayStr).trim();
   const exportAll = Boolean(payload.exportAll);
+  const includeAnalytics = payload.includeAnalytics !== false;
   const page = Math.max(1, parseInt(payload.page, 10) || 1);
   const pageSize = Math.min(
     100,
@@ -2342,12 +2800,49 @@ function handleGetSalesReport_(ss, branchId, payload) {
     });
   }
 
+  let analytics = null;
+  if (includeAnalytics && !exportAll) {
+    const stockOutSheet = getRequiredSheet_(SHEETS.STOCK_OUT, ss);
+    const stockOutAll = readSheetValues_(stockOutSheet);
+    const stockOutRecords = [];
+
+    for (let i = stockOutAll.length - 1; i >= 1; i--) {
+      const r = stockOutAll[i];
+      if (String(r[2] || '').trim() !== branchId) continue;
+      const pid = String(r[3] || '').trim();
+      if (!pid) continue;
+
+      const rowDate = formatSheetDate_(r[0]);
+      if (!rowDate || rowDate < startDate || rowDate > endDate) continue;
+
+      stockOutRecords.push({
+        date: rowDate,
+        time: formatSheetTime_(r[1]),
+        product_id: pid,
+        product_name: productMap[pid] ? productMap[pid].name : pid,
+        category: productMap[pid] ? productMap[pid].category : 'ทั่วไป',
+        qty: Number(r[4]) || 0,
+        reason: String(r[5] || '-'),
+        note: String(r[6] || ''),
+        recorded_by: String(r[7] || '-'),
+      });
+    }
+
+    analytics = buildSalesReportAnalytics_(
+      startDate,
+      endDate,
+      productMap,
+      records,
+      stockOutRecords
+    );
+  }
+
   const totalItems = records.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * pageSize;
 
-  return {
+  const responseObj = {
     success: true,
     branch_id: branchId,
     startDate: startDate,
@@ -2366,6 +2861,12 @@ function handleGetSalesReport_(ss, branchId, payload) {
       totalRows: totalItems,
     },
   };
+
+  if (analytics) {
+    responseObj.analytics = analytics;
+  }
+
+  return responseObj;
 }
 
 /* ============================================================================
