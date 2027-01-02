@@ -12,9 +12,9 @@ import {
   X,
   ArrowRight,
   AlertTriangle,
-  Calendar,
 } from 'lucide-react';
 import { api } from '../services/api';
+import DateInput from '../components/DateInput';
 
 function formatLocalDate(dateObj) {
   const y = dateObj.getFullYear();
@@ -728,20 +728,16 @@ export default function StockCountSalePage({
                   </button>
                 )}
               </div>
-              <div className="relative">
-                <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  disabled={submitting}
-                  value={saleDate}
-                  onChange={(e) => setSaleDate(e.target.value || todayStr)}
-                  className={`w-full pl-9 pr-3 py-2 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
-                    saleDate !== todayStr
-                      ? 'border-amber-400 bg-amber-50/40 text-amber-900 focus:ring-amber-400'
-                      : 'border-slate-300 focus:ring-emerald-500'
-                  }`}
-                />
-              </div>
+              <DateInput
+                disabled={submitting}
+                value={saleDate}
+                onChange={(e) => setSaleDate(e.target.value || todayStr)}
+                className={`pl-9 pr-3 py-2 rounded-xl border text-sm bg-white ${
+                  saleDate !== todayStr
+                    ? 'border-amber-400 bg-amber-50/40 text-amber-900'
+                    : 'border-slate-300 text-slate-800'
+                }`}
+              />
             </div>
 
             <div className="space-y-1.5 text-sm">

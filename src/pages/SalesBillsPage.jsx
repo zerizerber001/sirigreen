@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Receipt,
   Search,
-  Calendar,
   Eye,
   Banknote,
   Tag,
@@ -12,6 +11,7 @@ import {
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
 import BillDetailModal from '../components/BillDetailModal';
+import DateInput from '../components/DateInput';
 
 function formatLocalDate(dateObj) {
   const y = dateObj.getFullYear();
@@ -269,36 +269,28 @@ export default function SalesBillsPage({
             <label className="block text-xs font-medium text-slate-600 mb-1">
               วันที่เริ่มต้น
             </label>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => {
-                  setStartDate(e.target.value);
-                  setActivePreset('CUSTOM');
-                }}
-                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
+            <DateInput
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                setActivePreset('CUSTOM');
+              }}
+              className="pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+            />
           </div>
 
           <div className="sm:col-span-3">
             <label className="block text-xs font-medium text-slate-600 mb-1">
               วันที่สิ้นสุด
             </label>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => {
-                  setEndDate(e.target.value);
-                  setActivePreset('CUSTOM');
-                }}
-                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
+            <DateInput
+              value={endDate}
+              onChange={(e) => {
+                setEndDate(e.target.value);
+                setActivePreset('CUSTOM');
+              }}
+              className="pl-9 pr-3 py-2 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+            />
           </div>
 
           <div className="sm:col-span-4">

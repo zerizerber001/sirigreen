@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -10,10 +10,10 @@ import {
   X,
   History,
   ArrowRight,
-  Calendar,
 } from 'lucide-react';
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
+import DateInput from '../components/DateInput';
 
 function formatLocalDate(dateObj) {
   const y = dateObj.getFullYear();
@@ -43,6 +43,16 @@ export default function VerifyStockPage({
   const [pendingPageSize, setPendingPageSize] = useState(10);
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(10);
+
+  // Server-side Pagination สำหรับตารางประวัติการตรวจสอบรับสต็อค (ไม่จำกัดแค่ 10 รายการจาก initData)
+  const [histItems, setHistItems] = useState(() =>
+    (recentStockIn || []).filter((r) => r.status === 'verified')
+  );
+  const [histTotalItems, setHistTotalItems] = useState(0);
+  const [histTotalPages, setHistTotalPages] = useState(1);
+  const [histLoading, setHistLoading] = useState(false);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const histReqSeqRef = useRef(0);
 
   // Modal สำหรับปรับจำนวน + ใส่หมายเหตุ
   const [adjustItem, setAdjustItem] = useState(null);
@@ -81,20 +91,128 @@ export default function VerifyStockPage({
     });
   }, [pendingStockIn, searchTerm, startDate, endDate]);
 
-  const verifiedHistory = useMemo(() => {
-    const list = recentStockIn.filter((r) => r.status === 'verified');
-    const q = searchTerm.trim().toLowerCase();
-    return list.filter((r) => {
-      if (startDate && (!r.date || r.date < startDate)) return false;
-      if (endDate && (!r.date || r.date > endDate)) return false;
-      if (!q) return true;
-      return (
-        (r.product_name || '').toLowerCase().includes(q) ||
-        (r.product_id || '').toLowerCase().includes(q) ||
-        (r.verified_by || '').toLowerCase().includes(q)
-      );
-    });
-  }, [recentStockIn, searchTerm, startDate, endDate]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  const loadVerifiedHistory = useCallback(
+    async (
+      targetPage = 1,
+      targetPageSize = historyPageSize,
+      start = startDate,
+      end = endDate,
+      search = debouncedSearch
+    ) => {
+      if (start && end && start > end) {
+        return;
+      }
+
+      const seq = ++histReqSeqRef.current;
+      setHistLoading(true);
+      try {
+        const res = await api.getStockHistory({
+          historyType: 'in',
+          status: 'verified',
+          page: targetPage,
+          pageSize: targetPageSize,
+          startDate: start,
+          endDate: end,
+          search,
+        });
+
+        if (seq !== histReqSeqRef.current) return;
+
+        if (res && res.success) {
+          const items = Array.isArray(res.items) ? res.items : [];
+          // ตรวจสอบกรณี Backend เวอร์ชันเดิมยังไม่รองรับ filter status='verified'
+          const hasUnfilteredStatus = items.some(
+            (r) => r.status && r.status !== 'verified'
+          );
+
+          if (hasUnfilteredStatus) {
+            const firstBatch = await api.getStockHistory({
+              historyType: 'in',
+              page: 1,
+              pageSize: 100,
+              startDate: start,
+              endDate: end,
+              search,
+            });
+            if (seq !== histReqSeqRef.current) return;
+
+            const collected = Array.isArray(firstBatch?.items)
+              ? [...firstBatch.items]
+              : [];
+            const maxPages = Math.min(10, Number(firstBatch?.totalPages) || 1);
+            if (maxPages > 1) {
+              const restPromises = [];
+              for (let p = 2; p <= maxPages; p++) {
+                restPromises.push(
+                  api.getStockHistory({
+                    historyType: 'in',
+                    page: p,
+                    pageSize: 100,
+                    startDate: start,
+                    endDate: end,
+                    search,
+                  })
+                );
+              }
+              const restResults = await Promise.all(restPromises);
+              if (seq !== histReqSeqRef.current) return;
+              restResults.forEach((rr) => {
+                if (rr && rr.success && Array.isArray(rr.items)) {
+                  collected.push(...rr.items);
+                }
+              });
+            }
+
+            const verifiedOnly = collected.filter((r) => r.status === 'verified');
+            const total = verifiedOnly.length;
+            const totalPages = Math.max(1, Math.ceil(total / targetPageSize));
+            const safePage = Math.min(targetPage, totalPages);
+            const startIdx = (safePage - 1) * targetPageSize;
+
+            setHistItems(verifiedOnly.slice(startIdx, startIdx + targetPageSize));
+            setHistoryPage(safePage);
+            setHistTotalItems(total);
+            setHistTotalPages(totalPages);
+          } else {
+            setHistItems(items);
+            setHistoryPage(res.page || targetPage);
+            setHistTotalItems(Number(res.totalItems) || 0);
+            setHistTotalPages(Number(res.totalPages) || 1);
+          }
+        }
+      } catch (err) {
+        if (seq !== histReqSeqRef.current) return;
+        if (err?.code !== 'UNAUTHORIZED') {
+          showToast(
+            err?.message || 'โหลดประวัติการตรวจสอบรับสต็อคไม่สำเร็จ',
+            'error'
+          );
+        }
+      } finally {
+        if (seq === histReqSeqRef.current) {
+          setHistLoading(false);
+        }
+      }
+    },
+    [historyPageSize, startDate, endDate, debouncedSearch, showToast]
+  );
+
+  useEffect(() => {
+    loadVerifiedHistory(
+      1,
+      historyPageSize,
+      startDate,
+      endDate,
+      debouncedSearch
+    );
+  }, [historyPageSize, startDate, endDate, debouncedSearch, loadVerifiedHistory]);
 
   useEffect(() => {
     setPendingPage(1);
@@ -111,15 +229,7 @@ export default function VerifyStockPage({
     safePendingPage * pendingPageSize
   );
 
-  const historyTotalPages = Math.max(
-    1,
-    Math.ceil(verifiedHistory.length / historyPageSize)
-  );
-  const safeHistoryPage = Math.min(historyPage, historyTotalPages);
-  const pagedVerifiedHistory = verifiedHistory.slice(
-    (safeHistoryPage - 1) * historyPageSize,
-    safeHistoryPage * historyPageSize
-  );
+  const safeHistoryPage = Math.min(historyPage, Math.max(1, histTotalPages));
 
   const totalPendingUnits = useMemo(
     () => pendingStockIn.reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
@@ -163,6 +273,7 @@ export default function VerifyStockPage({
       if (res && res.success) {
         showToast(res.message || 'ยืนยันรับสต็อคเรียบร้อยแล้ว');
         await onRefresh(res.initData);
+        await loadVerifiedHistory(1, historyPageSize, startDate, endDate, debouncedSearch);
       } else {
         if (setPendingStockIn) setPendingStockIn(prevPending);
         showToast(res?.message || 'ไม่สามารถยืนยันรายการได้', 'error');
@@ -216,6 +327,7 @@ export default function VerifyStockPage({
         showToast(res.message || 'บันทึกการตรวจรับสต็อคเรียบร้อยแล้ว');
         setAdjustItem(null);
         await onRefresh(res.initData);
+        await loadVerifiedHistory(1, historyPageSize, startDate, endDate, debouncedSearch);
       } else {
         showToast(res?.message || 'ไม่สามารถบันทึกการตรวจรับได้', 'error');
       }
@@ -324,30 +436,24 @@ export default function VerifyStockPage({
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
                 ตั้งแต่วันที่
               </label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
+              <DateInput
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                iconClassName="w-3.5 h-3.5 text-slate-400"
+                className="pl-8 pr-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800"
+              />
             </div>
 
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
                 ถึงวันที่
               </label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full pl-8 pr-2.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
+              <DateInput
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                iconClassName="w-3.5 h-3.5 text-slate-400"
+                className="pl-8 pr-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800"
+              />
             </div>
           </div>
 
@@ -521,17 +627,17 @@ export default function VerifyStockPage({
         />
       </div>
 
-      {/* ประวัติรายการที่ตรวจสอบยืนยันแล้วล่าสุด */}
+      {/* ประวัติรายการที่ตรวจสอบยืนยันแล้วทั้งหมด (Server-side Pagination) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <History className="w-5 h-5 text-emerald-600" />
             <h3 className="font-semibold text-slate-800">
-              ประวัติการตรวจสอบรับสต็อคล่าสุด
+              ประวัติการตรวจสอบรับสต็อค
             </h3>
           </div>
           <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
-            {verifiedHistory.length} รายการล่าสุด
+            ทั้งหมด {histTotalItems.toLocaleString('th-TH')} รายการ
           </span>
         </div>
 
@@ -548,14 +654,23 @@ export default function VerifyStockPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {verifiedHistory.length === 0 ? (
+              {histLoading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                      กำลังโหลดประวัติการตรวจสอบรับสต็อค...
+                    </span>
+                  </td>
+                </tr>
+              ) : histItems.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                     ยังไม่มีประวัติการตรวจสอบยืนยันสต็อค
                   </td>
                 </tr>
               ) : (
-                pagedVerifiedHistory.map((row) => {
+                histItems.map((row) => {
                   const wasAdjusted =
                     Number(row.original_qty) > 0 &&
                     Number(row.qty) !== Number(row.original_qty);
@@ -610,15 +725,25 @@ export default function VerifyStockPage({
 
         <Pagination
           page={safeHistoryPage}
-          totalPages={historyTotalPages}
-          totalItems={verifiedHistory.length}
+          totalPages={histTotalPages}
+          totalItems={histTotalItems}
           pageSize={historyPageSize}
-          pageSizeOptions={[10, 20, 50]}
-          onPageChange={setHistoryPage}
+          pageSizeOptions={[10, 20, 50, 100]}
+          onPageChange={(nextPage) => {
+            setHistoryPage(nextPage);
+            loadVerifiedHistory(
+              nextPage,
+              historyPageSize,
+              startDate,
+              endDate,
+              debouncedSearch
+            );
+          }}
           onPageSizeChange={(s) => {
             setHistoryPageSize(s);
             setHistoryPage(1);
           }}
+          loading={histLoading}
         />
       </div>
 

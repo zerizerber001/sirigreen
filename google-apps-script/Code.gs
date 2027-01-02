@@ -2153,6 +2153,7 @@ function handleGetStockHistory_(ss, branchId, payload) {
     Math.max(5, parseInt(payload.pageSize, 10) || DEFAULT_PAGE_SIZE)
   );
   const search = String(payload.search || '').trim().toLowerCase();
+  const statusFilter = String(payload.status || '').trim().toLowerCase();
 
   const productsSheet = getRequiredSheet_(SHEETS.PRODUCTS, ss);
   const productMap = buildBranchProductLookup_(productsSheet, branchId);
@@ -2179,6 +2180,14 @@ function handleGetStockHistory_(ss, branchId, payload) {
       i + 1
     );
 
+    if (
+      historyType === 'in' &&
+      (statusFilter === 'verified' || statusFilter === 'pending') &&
+      item.status !== statusFilter
+    ) {
+      continue;
+    }
+
     if (startDate && (!item.date || item.date < startDate)) continue;
     if (endDate && (!item.date || item.date > endDate)) continue;
 
@@ -2188,6 +2197,7 @@ function handleGetStockHistory_(ss, branchId, payload) {
         item.product_id,
         item.product_name,
         item.recorded_by,
+        item.verified_by || '',
         item.note,
         item.reason || '',
         item.verify_note || '',

@@ -10,10 +10,10 @@ import {
   Trash2,
   PackageOpen,
   CheckCircle2,
-  Calendar,
 } from 'lucide-react';
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
+import DateInput from '../components/DateInput';
 
 function formatLocalDate(dateObj) {
   const y = dateObj.getFullYear();
@@ -553,20 +553,16 @@ export default function StockInPage({
                     </button>
                   )}
                 </div>
-                <div className="relative">
-                  <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="date"
-                    disabled={submitting}
-                    value={entryDate}
-                    onChange={(e) => setEntryDate(e.target.value || todayStr)}
-                    className={`w-full pl-9 pr-3 py-2 rounded-xl border text-sm bg-white focus:outline-none focus:ring-2 ${
-                      entryDate !== todayStr
-                        ? 'border-amber-400 bg-amber-50/40 text-amber-900 focus:ring-amber-400'
-                        : 'border-slate-300 focus:ring-emerald-500'
-                    }`}
-                  />
-                </div>
+                <DateInput
+                  disabled={submitting}
+                  value={entryDate}
+                  onChange={(e) => setEntryDate(e.target.value || todayStr)}
+                  className={`pl-9 pr-3 py-2 rounded-xl border text-sm bg-white ${
+                    entryDate !== todayStr
+                      ? 'border-amber-400 bg-amber-50/40 text-amber-900'
+                      : 'border-slate-300 text-slate-800'
+                  }`}
+                />
               </div>
 
               <div>
@@ -658,36 +654,30 @@ export default function StockInPage({
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
                 ตั้งแต่วันที่
               </label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  value={histStartDate}
-                  onChange={(e) => {
-                    setHistStartDate(e.target.value);
-                    setHistPreset('CUSTOM');
-                  }}
-                  className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
+              <DateInput
+                value={histStartDate}
+                onChange={(e) => {
+                  setHistStartDate(e.target.value);
+                  setHistPreset('CUSTOM');
+                }}
+                iconClassName="w-3.5 h-3.5 text-slate-400"
+                className="pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800"
+              />
             </div>
 
             <div className="sm:col-span-4">
               <label className="block text-[11px] font-medium text-slate-500 mb-1">
                 ถึงวันที่
               </label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="date"
-                  value={histEndDate}
-                  onChange={(e) => {
-                    setHistEndDate(e.target.value);
-                    setHistPreset('CUSTOM');
-                  }}
-                  className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
+              <DateInput
+                value={histEndDate}
+                onChange={(e) => {
+                  setHistEndDate(e.target.value);
+                  setHistPreset('CUSTOM');
+                }}
+                iconClassName="w-3.5 h-3.5 text-slate-400"
+                className="pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800"
+              />
             </div>
 
             <div className="sm:col-span-4 flex items-center gap-2">

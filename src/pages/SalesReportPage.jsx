@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  Calendar,
   Download,
   Search,
   Banknote,
@@ -24,6 +23,7 @@ import {
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
 import BillDetailModal from '../components/BillDetailModal';
+import DateInput from '../components/DateInput';
 import { downloadXlsx, XLS_STYLE } from '../utils/exportExcel';
 
 function formatLocalDate(dateObj) {
@@ -1863,32 +1863,26 @@ export default function SalesReportPage({
             <label className="block text-xs font-medium text-slate-600 mb-1">
               วันที่เริ่มต้น
             </label>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="date"
-                required
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
+            <DateInput
+              required
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              iconPositionClassName="left-3.5"
+              className="pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+            />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">
               วันที่สิ้นสุด
             </label>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="date"
-                required
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
+            <DateInput
+              required
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              iconPositionClassName="left-3.5"
+              className="pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-800"
+            />
           </div>
 
           <button
