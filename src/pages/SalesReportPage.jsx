@@ -19,10 +19,12 @@ import {
   ChevronUp,
   Layers,
   FileText,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { api } from '../services/api';
 import Pagination from '../components/Pagination';
 import BillDetailModal from '../components/BillDetailModal';
+import { downloadXlsx, XLS_STYLE } from '../utils/exportExcel';
 
 function formatLocalDate(dateObj) {
   const y = dateObj.getFullYear();
@@ -51,6 +53,13 @@ function formatShortThaiDate(dateStr) {
   const monthIdx = parseInt(m[2], 10) - 1;
   const day = parseInt(m[3], 10);
   return `${day} ${months[monthIdx] || m[2]}`;
+}
+
+function formatThaiFullDate(dateStr) {
+  const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dateStr || '-';
+  const beYear = parseInt(m[1], 10) + 543;
+  return `${formatShortThaiDate(dateStr)} ${beYear}`;
 }
 
 function formatMoney(val, maxDecimals = 2) {
@@ -624,6 +633,7 @@ export default function SalesReportPage({
 
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [selectedBillId, setSelectedBillId] = useState(null);
 
   // ตัวเลือกการแสดงผลของการ์ดและตารางวิเคราะห์
@@ -1271,6 +1281,452 @@ export default function SalesReportPage({
     }
   };
 
+  // ส่งออกไฟล์ Excel (.xlsx) สรุปยอดขายรายวันทีละแถว (เช่น วันที่ 1-31) + รายสินค้า + หมวดหมู่ + รายบิล
+  const handleExportExcel = async () => {
+    if (!startDate || !endDate) {
+      showToast('กรุณาเลือกวันที่เริ่มต้นและวันที่สิ้นสุด', 'error');
+      return;
+    }
+    if (startDate > endDate) {
+      showToast('วันที่เริ่มต้นต้องไม่มากกว่าวันที่สิ้นสุด', 'error');
+      return;
+    }
+
+    setExportingExcel(true);
+    try {
+      const [allSalesRes, stockOutItems] = await Promise.all([
+        totalItems > sales.length
+          ? api.getSalesReport(startDate, endDate, { exportAll: true })
+          : Promise.resolve({ success: true, sales }),
+        fetchAllStockOutInRange(startDate, endDate).catch(() => []),
+      ]);
+
+      const allSales = Array.isArray(allSalesRes?.sales)
+        ? allSalesRes.sales
+        : sales;
+
+      const fullAnalytics = buildClientSalesAnalytics(
+        startDate,
+        endDate,
+        productsRef.current,
+        allSales,
+        stockOutItems
+      );
+
+      // สร้างแถวรายวันให้ครบทุกวันตั้งแต่ startDate ถึง endDate (รองรับสูงสุด 366 วัน)
+      const rangeAll = enumerateDateStrings(startDate, endDate, 366);
+      const dayMap = {};
+      (fullAnalytics.dailyTrend || []).forEach((d) => {
+        dayMap[d.date] = d;
+      });
+
+      const orderedDates =
+        rangeAll.dates.length > 0
+          ? rangeAll.dates
+          : (fullAnalytics.dailyTrend || []).map((d) => d.date).sort();
+
+      const dailyData = orderedDates.map((dStr) => {
+        const found = dayMap[dStr];
+        if (found) return found;
+        return {
+          date: dStr,
+          revenue: 0,
+          gross: 0,
+          discount: 0,
+          qty: 0,
+          bills: 0,
+          wasteQty: 0,
+          wasteValue: 0,
+          allOutQty: 0,
+          allOutValue: 0,
+        };
+      });
+
+      const nowStr = new Date().toLocaleString('th-TH', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      });
+
+      // ---------------- Sheet 1: สรุปรายวัน ----------------
+      const dailyStartRow = 5;
+      const dailyEndRow = dailyStartRow + Math.max(0, dailyData.length - 1);
+
+      let sumBills = 0;
+      let sumQty = 0;
+      let sumGross = 0;
+      let sumDiscount = 0;
+      let sumRevenue = 0;
+      let sumWasteQty = 0;
+      let sumWasteVal = 0;
+      let sumAllOutQty = 0;
+
+      const dailyRows = [
+        [
+          {
+            v: `รายงานสรุปยอดขายรายวัน (Sirigreen)`,
+            s: XLS_STYLE.TITLE,
+          },
+        ],
+        [
+          {
+            v: `ช่วงวันที่: ${formatThaiFullDate(startDate)} ถึง ${formatThaiFullDate(endDate)} (${dailyData.length} วัน) | สร้างเมื่อ: ${nowStr}`,
+            s: XLS_STYLE.SUBTITLE,
+          },
+        ],
+        [],
+        [
+          { v: 'วันที่', s: XLS_STYLE.HEADER },
+          { v: 'วัน / เดือน / ปี', s: XLS_STYLE.HEADER },
+          { v: 'สถานะ', s: XLS_STYLE.HEADER },
+          { v: 'จำนวนบิล', s: XLS_STYLE.HEADER },
+          { v: 'จำนวนชิ้นที่ขาย', s: XLS_STYLE.HEADER },
+          { v: 'ยอดขายก่อนลด (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ส่วนลดรวม (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ยอดขายสุทธิ (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'เฉลี่ยต่อบิล (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ของเสีย/หมดอายุ (ชิ้น)', s: XLS_STYLE.HEADER },
+          { v: 'มูลค่าของเสียประมาณการ (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ตัดสต็อกรวม (ชิ้น)', s: XLS_STYLE.HEADER },
+        ],
+        ...dailyData.map((d) => {
+          const bills = Number(d.bills) || 0;
+          const qty = Number(d.qty) || 0;
+          const gross = Number(d.gross) || 0;
+          const disc = Number(d.discount) || 0;
+          const rev = Number(d.revenue) || 0;
+          const avgBill = bills > 0 ? Math.round((rev / bills) * 100) / 100 : 0;
+          const wasteQty = Number(d.wasteQty) || 0;
+          const wasteVal = Number(d.wasteValue) || 0;
+          const allOutQty = Number(d.allOutQty) || 0;
+          const hasSale = bills > 0 || qty > 0 || rev > 0;
+
+          sumBills += bills;
+          sumQty += qty;
+          sumGross += gross;
+          sumDiscount += disc;
+          sumRevenue += rev;
+          sumWasteQty += wasteQty;
+          sumWasteVal += wasteVal;
+          sumAllOutQty += allOutQty;
+
+          return [
+            { v: d.date, s: XLS_STYLE.CENTER },
+            { v: formatThaiFullDate(d.date), s: XLS_STYLE.TEXT },
+            {
+              v: hasSale ? 'มียอดขาย' : 'ไม่มียอดขาย',
+              s: XLS_STYLE.CENTER,
+            },
+            { v: bills, t: 'n', s: XLS_STYLE.INT },
+            { v: qty, t: 'n', s: XLS_STYLE.INT },
+            { v: gross, t: 'n', s: XLS_STYLE.MONEY },
+            { v: disc, t: 'n', s: XLS_STYLE.MONEY },
+            { v: rev, t: 'n', s: XLS_STYLE.MONEY },
+            { v: avgBill, t: 'n', s: XLS_STYLE.MONEY },
+            { v: wasteQty, t: 'n', s: XLS_STYLE.INT },
+            { v: wasteVal, t: 'n', s: XLS_STYLE.MONEY },
+            { v: allOutQty, t: 'n', s: XLS_STYLE.INT },
+          ];
+        }),
+      ];
+
+      if (dailyData.length > 0) {
+        const totalAvgBill =
+          sumBills > 0 ? Math.round((sumRevenue / sumBills) * 100) / 100 : 0;
+        dailyRows.push([
+          { v: 'รวมทั้งหมด', s: XLS_STYLE.TOTAL_LABEL },
+          { v: `${dailyData.length} วัน`, s: XLS_STYLE.TOTAL_LABEL },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          {
+            f: `SUM(D${dailyStartRow}:D${dailyEndRow})`,
+            v: sumBills,
+            s: XLS_STYLE.TOTAL_INT,
+          },
+          {
+            f: `SUM(E${dailyStartRow}:E${dailyEndRow})`,
+            v: sumQty,
+            s: XLS_STYLE.TOTAL_INT,
+          },
+          {
+            f: `SUM(F${dailyStartRow}:F${dailyEndRow})`,
+            v: Math.round(sumGross * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          {
+            f: `SUM(G${dailyStartRow}:G${dailyEndRow})`,
+            v: Math.round(sumDiscount * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          {
+            f: `SUM(H${dailyStartRow}:H${dailyEndRow})`,
+            v: Math.round(sumRevenue * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          { v: totalAvgBill, t: 'n', s: XLS_STYLE.TOTAL_MONEY },
+          {
+            f: `SUM(J${dailyStartRow}:J${dailyEndRow})`,
+            v: sumWasteQty,
+            s: XLS_STYLE.TOTAL_INT,
+          },
+          {
+            f: `SUM(K${dailyStartRow}:K${dailyEndRow})`,
+            v: Math.round(sumWasteVal * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          {
+            f: `SUM(L${dailyStartRow}:L${dailyEndRow})`,
+            v: sumAllOutQty,
+            s: XLS_STYLE.TOTAL_INT,
+          },
+        ]);
+      }
+
+      // ---------------- Sheet 2: สรุปรายสินค้า ----------------
+      const prodSorted = [...(fullAnalytics.productStats || [])].sort(
+        (a, b) =>
+          b.revenue - a.revenue ||
+          b.soldQty - a.soldQty ||
+          a.product_name.localeCompare(b.product_name, 'th')
+      );
+
+      const prodStartRow = 5;
+      const prodEndRow = prodStartRow + Math.max(0, prodSorted.length - 1);
+      const prodRows = [
+        [
+          {
+            v: 'สรุปผลงานรายสินค้า (ขายดี / ทำเงิน / ของเสีย)',
+            s: XLS_STYLE.TITLE,
+          },
+        ],
+        [
+          {
+            v: `ช่วงวันที่: ${formatThaiFullDate(startDate)} ถึง ${formatThaiFullDate(endDate)}`,
+            s: XLS_STYLE.SUBTITLE,
+          },
+        ],
+        [],
+        [
+          { v: 'อันดับ', s: XLS_STYLE.HEADER },
+          { v: 'รหัสสินค้า', s: XLS_STYLE.HEADER },
+          { v: 'ชื่อสินค้า', s: XLS_STYLE.HEADER },
+          { v: 'หมวดหมู่', s: XLS_STYLE.HEADER },
+          { v: 'ราคา/หน่วย (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'จำนวนขาย (ชิ้น)', s: XLS_STYLE.HEADER },
+          { v: 'สัดส่วนขาย (%)', s: XLS_STYLE.HEADER },
+          { v: 'ส่วนลดรวม (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ยอดทำเงินสุทธิ (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'สัดส่วนรายได้ (%)', s: XLS_STYLE.HEADER },
+          { v: 'จำนวนบิล', s: XLS_STYLE.HEADER },
+          { v: 'ของเสีย (ชิ้น)', s: XLS_STYLE.HEADER },
+          { v: 'ครั้งที่ตัดเสีย', s: XLS_STYLE.HEADER },
+          { v: 'มูลค่าของเสีย (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'อัตราของเสีย (%)', s: XLS_STYLE.HEADER },
+          { v: 'สาเหตุของเสียหลัก', s: XLS_STYLE.HEADER },
+        ],
+        ...prodSorted.map((p, idx) => [
+          { v: idx + 1, t: 'n', s: XLS_STYLE.CENTER },
+          { v: p.product_id, s: XLS_STYLE.CENTER },
+          { v: p.product_name, s: XLS_STYLE.TEXT },
+          { v: p.category, s: XLS_STYLE.TEXT },
+          { v: Number(p.unit_price) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(p.soldQty) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(p.qtyShare) || 0, t: 'n', s: XLS_STYLE.PERCENT },
+          { v: Number(p.discount) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(p.revenue) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(p.revenueShare) || 0, t: 'n', s: XLS_STYLE.PERCENT },
+          { v: Number(p.billCount) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(p.wasteQty) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(p.wasteIncidents) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(p.wasteValue) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(p.wasteRate) || 0, t: 'n', s: XLS_STYLE.PERCENT },
+          {
+            v: (p.wasteReasons || [])
+              .map((r) => `${r.reason} (${r.qty})`)
+              .join(', '),
+            s: XLS_STYLE.TEXT,
+          },
+        ]),
+      ];
+
+      if (prodSorted.length > 0) {
+        const pTotalQty = prodSorted.reduce((a, p) => a + (p.soldQty || 0), 0);
+        const pTotalDisc = prodSorted.reduce(
+          (a, p) => a + (p.discount || 0),
+          0
+        );
+        const pTotalRev = prodSorted.reduce((a, p) => a + (p.revenue || 0), 0);
+        const pTotalWaste = prodSorted.reduce(
+          (a, p) => a + (p.wasteQty || 0),
+          0
+        );
+        const pTotalWasteVal = prodSorted.reduce(
+          (a, p) => a + (p.wasteValue || 0),
+          0
+        );
+        prodRows.push([
+          { v: 'รวมทั้งหมด', s: XLS_STYLE.TOTAL_LABEL },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          { v: `${prodSorted.length} รายการ`, s: XLS_STYLE.TOTAL_LABEL },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          {
+            f: `SUM(F${prodStartRow}:F${prodEndRow})`,
+            v: pTotalQty,
+            s: XLS_STYLE.TOTAL_INT,
+          },
+          { v: pTotalQty > 0 ? 100 : 0, t: 'n', s: XLS_STYLE.TOTAL_PERCENT },
+          {
+            f: `SUM(H${prodStartRow}:H${prodEndRow})`,
+            v: Math.round(pTotalDisc * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          {
+            f: `SUM(I${prodStartRow}:I${prodEndRow})`,
+            v: Math.round(pTotalRev * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          { v: pTotalRev > 0 ? 100 : 0, t: 'n', s: XLS_STYLE.TOTAL_PERCENT },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          {
+            f: `SUM(L${prodStartRow}:L${prodEndRow})`,
+            v: pTotalWaste,
+            s: XLS_STYLE.TOTAL_INT,
+          },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          {
+            f: `SUM(N${prodStartRow}:N${prodEndRow})`,
+            v: Math.round(pTotalWasteVal * 100) / 100,
+            s: XLS_STYLE.TOTAL_MONEY,
+          },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+          { v: '', s: XLS_STYLE.TOTAL_LABEL },
+        ]);
+      }
+
+      // ---------------- Sheet 3: สรุปหมวดหมู่ ----------------
+      const catList = fullAnalytics.categoryStats || [];
+      const catRows = [
+        [{ v: 'สรุปยอดขายแยกตามหมวดหมู่สินค้า', s: XLS_STYLE.TITLE }],
+        [
+          {
+            v: `ช่วงวันที่: ${formatThaiFullDate(startDate)} ถึง ${formatThaiFullDate(endDate)}`,
+            s: XLS_STYLE.SUBTITLE,
+          },
+        ],
+        [],
+        [
+          { v: 'หมวดหมู่สินค้า', s: XLS_STYLE.HEADER },
+          { v: 'จำนวนขาย (ชิ้น)', s: XLS_STYLE.HEADER },
+          { v: 'สัดส่วนขาย (%)', s: XLS_STYLE.HEADER },
+          { v: 'ยอดขายสุทธิ (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'สัดส่วนรายได้ (%)', s: XLS_STYLE.HEADER },
+          { v: 'ส่วนลดรวม (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ของเสีย (ชิ้น)', s: XLS_STYLE.HEADER },
+          { v: 'มูลค่าของเสีย (บาท)', s: XLS_STYLE.HEADER },
+        ],
+        ...catList.map((c) => [
+          { v: c.category, s: XLS_STYLE.TEXT },
+          { v: Number(c.soldQty) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(c.qtyShare) || 0, t: 'n', s: XLS_STYLE.PERCENT },
+          { v: Number(c.revenue) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(c.revenueShare) || 0, t: 'n', s: XLS_STYLE.PERCENT },
+          { v: Number(c.discount) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(c.wasteQty) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(c.wasteValue) || 0, t: 'n', s: XLS_STYLE.MONEY },
+        ]),
+      ];
+
+      // ---------------- Sheet 4: รายการขายรายบิล ----------------
+      const billRows = [
+        [{ v: 'ประวัติรายการขายรายบิล (รายละเอียดครบทุกรายการ)', s: XLS_STYLE.TITLE }],
+        [
+          {
+            v: `ช่วงวันที่: ${formatThaiFullDate(startDate)} ถึง ${formatThaiFullDate(endDate)} (${allSales.length} รายการ)`,
+            s: XLS_STYLE.SUBTITLE,
+          },
+        ],
+        [],
+        [
+          { v: 'เลขที่บิล', s: XLS_STYLE.HEADER },
+          { v: 'วันที่', s: XLS_STYLE.HEADER },
+          { v: 'เวลา', s: XLS_STYLE.HEADER },
+          { v: 'รหัสสินค้า', s: XLS_STYLE.HEADER },
+          { v: 'ชื่อสินค้า', s: XLS_STYLE.HEADER },
+          { v: 'หมวดหมู่', s: XLS_STYLE.HEADER },
+          { v: 'จำนวน', s: XLS_STYLE.HEADER },
+          { v: 'ราคา/หน่วย (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ส่วนลด (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ยอดสุทธิ (บาท)', s: XLS_STYLE.HEADER },
+          { v: 'ผู้ขาย', s: XLS_STYLE.HEADER },
+          { v: 'สถานะบิล', s: XLS_STYLE.HEADER },
+          { v: 'ผู้แก้ไขล่าสุด', s: XLS_STYLE.HEADER },
+        ],
+        ...allSales.map((r) => [
+          { v: r.bill_id || '-', s: XLS_STYLE.CENTER },
+          { v: r.date || '', s: XLS_STYLE.CENTER },
+          { v: r.time || '', s: XLS_STYLE.CENTER },
+          { v: r.product_id || '', s: XLS_STYLE.CENTER },
+          { v: r.product_name || '', s: XLS_STYLE.TEXT },
+          { v: r.category || '', s: XLS_STYLE.TEXT },
+          { v: Number(r.qty) || 0, t: 'n', s: XLS_STYLE.INT },
+          { v: Number(r.unit_price) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(r.discount) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: Number(r.total_price) || 0, t: 'n', s: XLS_STYLE.MONEY },
+          { v: r.seller || '', s: XLS_STYLE.TEXT },
+          {
+            v: r.status === 'cancelled' ? 'ยกเลิกแล้ว' : 'สำเร็จ',
+            s: XLS_STYLE.CENTER,
+          },
+          { v: r.edited_by || '', s: XLS_STYLE.TEXT },
+        ]),
+      ];
+
+      downloadXlsx(`sirigreen-sales-report-${startDate}_to_${endDate}.xlsx`, [
+        {
+          name: 'สรุปรายวัน',
+          rows: dailyRows,
+          colWidths: [14, 18, 14, 12, 16, 19, 16, 19, 17, 19, 24, 16],
+          merges: ['A1:L1', 'A2:L2'],
+          freezeRow: 4,
+          rowHeights: { 1: 26, 2: 20, 4: 30 },
+        },
+        {
+          name: 'สรุปรายสินค้า',
+          rows: prodRows,
+          colWidths: [8, 12, 28, 16, 16, 15, 14, 16, 19, 16, 11, 13, 13, 18, 15, 28],
+          merges: ['A1:P1', 'A2:P2'],
+          freezeRow: 4,
+          rowHeights: { 1: 26, 2: 20, 4: 30 },
+        },
+        {
+          name: 'สรุปหมวดหมู่',
+          rows: catRows,
+          colWidths: [22, 16, 15, 19, 17, 16, 14, 18],
+          merges: ['A1:H1', 'A2:H2'],
+          freezeRow: 4,
+          rowHeights: { 1: 26, 2: 20, 4: 30 },
+        },
+        {
+          name: 'รายการขายรายบิล',
+          rows: billRows,
+          colWidths: [20, 13, 11, 12, 28, 16, 10, 16, 14, 16, 16, 13, 16],
+          merges: ['A1:M1', 'A2:M2'],
+          freezeRow: 4,
+          rowHeights: { 1: 26, 2: 20, 4: 30 },
+        },
+      ]);
+
+      showToast(
+        `ดาวน์โหลดไฟล์ Excel สรุปรายวัน (${dailyData.length} วัน) เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      if (err?.code !== 'UNAUTHORIZED') {
+        showToast(err?.message || 'ส่งออกไฟล์ Excel ไม่สำเร็จ', 'error');
+      }
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   const totalDiscountVal = Number(overview.totalDiscount || 0);
   const totalGrossVal = Number(overview.totalGross || 0);
   const displayWasteQty =
@@ -1353,6 +1809,24 @@ export default function SalesReportPage({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={loading || analyticsLoading || exportingExcel}
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-sm transition disabled:opacity-40"
+            >
+              {exportingExcel ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-4 h-4" />
+              )}
+              <span>
+                {exportingExcel
+                  ? 'กำลังสร้าง Excel...'
+                  : 'Export Excel (รายวัน)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               disabled={
                 mergedProductRows.length === 0 || loading || analyticsLoading
               }
@@ -1360,7 +1834,7 @@ export default function SalesReportPage({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs sm:text-sm font-semibold transition disabled:opacity-40"
             >
               <Download className="w-4 h-4" />
-              <span>Export สรุปสินค้า</span>
+              <span>Export สรุปสินค้า CSV</span>
             </button>
 
             <button
@@ -1375,7 +1849,7 @@ export default function SalesReportPage({
                 <Download className="w-4 h-4" />
               )}
               <span>
-                {exporting ? 'กำลังเตรียมไฟล์...' : 'Export รายการบิล'}
+                {exporting ? 'กำลังเตรียมไฟล์...' : 'Export รายการบิล CSV'}
               </span>
             </button>
           </div>
